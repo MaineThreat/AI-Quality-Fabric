@@ -1,0 +1,128 @@
+# Enterprise Data Intelligence & AI Quality Fabric - local reference deployment.
+#   docker compose --env-file .env.example up -d --build      (core: data + Trino + API)
+#   docker compose --profile bi --profile orchestration up -d   (adds Superset + Airflow)
+name: aiqf
+
+x-s3-env: &s3env
+  S3_ENDPOINT: http://objectstore:9000
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set in .env}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:?set in .env}
+
+services:
+  # 1. Generate the synthetic enterprise estate, train + gate models, write evidence (one-shot).
+  bootstrap:
+    build: .
+    image: aiqf:local
+    user: "0"
+    command:
+      - sh
+      - -c
+      - aiqf --data /work/data --models /work/artifacts/models --reports /work/reports --ledger /work/artifacts/governance.db build && chmod -R a+rwX /work/data /work/artifacts /work/reports
+    volumes: [ "./:/work" ]
+
+  # 2. Operational system of record.
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: enterprise
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      TRINO_PG_PASSWORD: ${TRINO_PG_PASSWORD:?set in .env}
+    volumes:
+      - ./infra/postgres:/docker-entrypoint-initdb.d:ro
+      - ./data:/data:ro
+    depends_on: { bootstrap: { condition: service_completed_successfully } }
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d enterprise"], interval: 5s, retries: 30 }
+
+  # 3. S3-compatible object storage for the Parquet lake.
+  objectstore:
+    image: ${OBJECTSTORE_IMAGE:-quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z}
+    command: ${OBJECTSTORE_COMMAND:-server /data --console-address :9001}
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
+    ports: [ "9001:9001" ]
+
+  lake-loader:
+    image: aiqf:local
+    environment: *s3env
+    command: python -m aiqf.objectstore /work/data
+    volumes: [ "./data:/work/data:ro" ]
+    depends_on:
+      bootstrap: { condition: service_completed_successfully }
+      objectstore: { condition: service_started }
+    restart: on-failure:10
+
+  # 4. Federated SQL: one coordinator + one worker.
+  trino:
+    image: trinodb/trino:476
+    environment: { <<: *s3env, TRINO_PG_PASSWORD: "${TRINO_PG_PASSWORD}" }
+    ports: [ "8080:8080" ]
+    volumes:
+      - ./infra/trino/etc:/etc/trino:ro
+      - ./infra/trino/coordinator:/etc/trino-node:ro
+    command: ["/usr/lib/trino/bin/run-trino", "--config", "/etc/trino-node/config.properties"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      lake-loader: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/v1/info | grep -q '\"starting\":false'"]
+      interval: 5s
+      retries: 60
+
+  trino-worker:
+    image: trinodb/trino:476
+    environment: { <<: *s3env, TRINO_PG_PASSWORD: "${TRINO_PG_PASSWORD}" }
+    volumes:
+      - ./infra/trino/etc:/etc/trino:ro
+      - ./infra/trino/worker:/etc/trino-node:ro
+    command: ["/usr/lib/trino/bin/run-trino", "--config", "/etc/trino-node/config.properties"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/v1/info | grep -q '\"starting\":false'"]
+      interval: 10s
+    depends_on: { trino: { condition: service_healthy } }
+
+  trino-init:
+    image: trinodb/trino:476
+    entrypoint: ["trino", "--server", "http://trino:8080", "--user", "platform_admin", "--file", "/sql/01_lake_tables.sql"]
+    healthcheck: { disable: true }
+    volumes: [ "./sql/trino:/sql:ro" ]
+    depends_on: { trino: { condition: service_healthy } }
+
+  # 5. Governed model API + review console + executive dashboard.
+  api:
+    image: aiqf:local
+    ports: [ "8000:8000" ]
+    environment:
+      AIQF_REPORTS_DIR: /work/reports
+    volumes: [ "./reports:/work/reports:ro" ]
+    depends_on: { bootstrap: { condition: service_completed_successfully } }
+
+  # --- optional: BI and orchestration -------------------------------------------------
+  superset:
+    profiles: [ bi ]
+    image: apache/superset:4.1.2
+    ports: [ "8088:8088" ]
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-local-demo-only-change-me}
+    command: >
+      sh -c "pip install --quiet trino[sqlalchemy] && superset db upgrade &&
+             superset fab create-admin --username admin --firstname a --lastname a --email admin@example.invalid --password admin || true;
+             superset init && superset set_database_uri -d trino_lake -u trino://superset@trino:8080/lake ;
+             /usr/bin/run-server.sh"
+    depends_on: { trino: { condition: service_healthy } }
+
+  airflow:
+    profiles: [ orchestration ]
+    image: apache/airflow:2.10.5-python3.12
+    ports: [ "8081:8080" ]
+    environment:
+      _PIP_ADDITIONAL_REQUIREMENTS: "/opt/aiqf"
+      AIQF_BACKEND: trino
+      TRINO_HOST: trino
+      TRINO_USER: pipeline_svc
+      AIQF_ROOT: /opt/aiqf
+    command: standalone
+    volumes:
+      - ./:/opt/aiqf:ro
+      - ./airflow/dags:/opt/airflow/dags:ro
+    depends_on: { trino: { condition: service_healthy } }

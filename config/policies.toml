@@ -1,0 +1,37 @@
+# Governance policy-as-code. Every value here is cited in the evidence pack,
+# so a reviewer can trace a decision back to the rule that produced it.
+
+[model_gate]            # release gate applied in CI before a model may be registered
+min_auc = 0.70
+max_brier = 0.20
+max_feature_psi = 0.25  # PSI > 0.25 = significant population shift
+min_eval_rows = 200
+
+[data_quality]
+max_null_rate = 0.03
+max_invalid_rate = 0.01
+max_duplicate_rate = 0.005
+anomaly_z = 3.0
+max_orphan_rate = 0.0
+
+[scenarios.healthcare]
+risk_tier = "high"          # patient-impacting -> human in the loop
+review_threshold = 0.65     # scores >= threshold require clinician approval
+regulatory_refs = ["HIPAA Security Rule 164.312(b) audit controls", "FDA CDS guidance (non-device CDS criteria)", "NIST AI RMF MEASURE 2.x", "ISO/IEC 42001 A.6"]
+
+[scenarios.finance]
+risk_tier = "high"
+review_threshold = 0.75
+regulatory_refs = ["SR 11-7 model risk management", "EU AI Act Annex III 5(b) credit/fraud context", "NIST AI RMF MANAGE 2.x", "SOX ITGC change management"]
+
+[scenarios.manufacturing]
+risk_tier = "limited"
+review_threshold = 0.70
+regulatory_refs = ["ISO 9001:2015 8.4 control of externally provided processes", "IATF 16949 8.4.2.4 supplier monitoring", "8D problem solving", "NIST AI RMF MAP 1.x"]
+
+[access]
+# role -> allowed API actions (segregation of duties: requester can never approve)
+analyst  = ["predict", "read"]
+reviewer = ["read", "approve"]
+auditor  = ["read", "audit"]
+service  = ["predict"]

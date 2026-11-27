@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Human Review Console</title>
+<style>
+:root { color-scheme: light; --page:#f6f7f9; --surface:#fff; --ink:#191919; --ink-2:#5f6368; --line:#e7e7e7; --accent:#257de0; --good:#006c10; --bad:#c62f30; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { color-scheme: dark; --page:#0b0b0b; --surface:#191919; --ink:#efefef; --ink-2:#9c9c9c; --line:#303030; --accent:#338ced; --good:#53c556; --bad:#eb6263; } }
+:root[data-theme="dark"] { color-scheme: dark; --page:#0b0b0b; --surface:#191919; --ink:#efefef; --ink-2:#9c9c9c; --line:#303030; --accent:#338ced; --good:#53c556; --bad:#eb6263; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--page); color:var(--ink); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 24px 16px; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+.sub { color: var(--ink-2); margin: 0 0 16px; }
+.bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:16px; }
+input, select, textarea, button { font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+button { cursor:pointer; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+.card { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:14px; margin-bottom:12px; }
+.row { display:flex; flex-wrap:wrap; gap:6px 18px; align-items:baseline; }
+.row b { font-size: 15px; }
+.muted { color: var(--ink-2); }
+textarea { width:100%; min-height:56px; margin:10px 0 8px; }
+.msg { padding:8px 12px; border-radius:6px; margin-bottom:12px; border:1px solid var(--line); }
+.msg.ok { color: var(--good); } .msg.err { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Human review console</h1>
+  <p class="sub">High-risk model outputs wait here for an accountable decision. The requester cannot approve their own request, and every decision needs a rationale.</p>
+  <div class="bar">
+    <label>API key <input id="key" value="demo-reviewer" aria-label="API key" size="16"></label>
+    <select id="scenario" aria-label="Scenario"><option value="">All scenarios</option><option>healthcare</option><option>finance</option><option>manufacturing</option></select>
+    <button id="load" class="primary">Load pending</button>
+  </div>
+  <div id="msg" role="status"></div>
+  <div id="list"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const say = (text, ok) => { $("msg").innerHTML = `<div class="msg ${ok ? "ok" : "err"}" data-testid="message">${esc(text)}</div>`; };
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", "X-API-Key": $("key").value } });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail));
+  return body;
+}
+async function load() {
+  try {
+    const s = $("scenario").value;
+    const items = await api(`/v1/approvals?status=pending${s ? "&scenario=" + s : ""}`);
+    $("list").innerHTML = items.length ? items.map((a) => `
+      <div class="card" data-request="${esc(a.request_id)}">
+        <div class="row"><b>${esc(a.scenario)} &middot; ${esc(a.entity_id)}</b><span>score <strong>${a.score.toFixed(3)}</strong></span>
+          <span class="muted">${esc(a.model_version)}</span><span class="muted">requested by ${esc(a.requested_by)} at ${esc(a.requested_at)}</span></div>
+        <textarea aria-label="Rationale for ${esc(a.request_id)}" placeholder="Rationale (required, recorded in the audit trail)"></textarea>
+        <button data-d="approved" class="primary">Approve</button> <button data-d="rejected">Reject</button>
+      </div>`).join("") : `<p class="muted" data-testid="empty">No pending requests.</p>`;
+  } catch (e) { say(e.message, false); }
+}
+$("list").addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("button[data-d]"); if (!btn) return;
+  const card = btn.closest("[data-request]"), id = card.dataset.request;
+  try {
+    const r = await api(`/v1/approvals/${id}/decision`, { method: "POST", body: JSON.stringify({ decision: btn.dataset.d, rationale: card.querySelector("textarea").value }) });
+    say(`${id} ${r.status} by ${r.reviewer}`, true); card.remove();
+  } catch (e) { say(e.message, false); }
+});
+$("load").addEventListener("click", load);
+</script>
+</body>
+</html>

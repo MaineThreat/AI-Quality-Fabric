@@ -1,0 +1,103 @@
+"""Command line entry point: ``aiqf <command>``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from aiqf.scenarios import ROOT
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="aiqf", description="Enterprise Data Intelligence & AI Quality Fabric")
+    ap.add_argument("--data", default=str(ROOT / "data"))
+    ap.add_argument("--models", default=str(ROOT / "artifacts" / "models"))
+    ap.add_argument("--reports", default=str(ROOT / "reports"))
+    ap.add_argument("--ledger", default=str(ROOT / "artifacts" / "governance.db"))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build", help="generate data, train+gate models, run quality, write evidence + dashboard")
+    b.add_argument("--rows", type=int, default=3000)
+    sub.add_parser("generate", help="generate synthetic enterprise data only")
+    sub.add_parser("gate", help="exit non-zero if any model card failed its release gate (CI)")
+    q = sub.add_parser("quality", help="run quality checks against the configured backend (AIQF_BACKEND=trino|local)")
+    q.add_argument("--json", action="store_true")
+    sub.add_parser("monitor-trino", help="cluster, query and resource-group health from Trino system tables")
+    j = sub.add_parser("ingest-junit", help="append a JUnit XML report to lake/test_results")
+    j.add_argument("xml")
+    j.add_argument("--run-id", required=True)
+    sub.add_parser("render-sql", help="regenerate PostgreSQL init + Trino lake DDL from code and data")
+    s = sub.add_parser("serve", help="run the governed model API")
+    s.add_argument("--port", type=int, default=8000)
+    a = ap.parse_args(argv)
+    data, models, reports, ledger_path = Path(a.data), Path(a.models), Path(a.reports), Path(a.ledger)
+
+    if a.cmd == "build":
+        from aiqf.pipeline import build_all
+
+        print(json.dumps(build_all(data, models, reports, ledger_path, n=a.rows), indent=2, default=str))
+        print(f"dashboard: {reports / 'executive_dashboard.html'}")
+        return 0
+    if a.cmd == "generate":
+        from aiqf.datagen import generate_all
+
+        generate_all(data)
+        return 0
+    if a.cmd == "gate":
+        failed = []
+        for card in sorted(models.glob("*/model_card.json")):
+            c = json.loads(card.read_text())
+            g = c["release_gate"]
+            print(f"{c['model_version']:<40} {'PASS' if g['passed'] else 'FAIL'}  "
+                  + "  ".join(f"{k}={v['value']} ({v['rule']})" for k, v in g["checks"].items()))
+            if not g["passed"]:
+                failed.append(c["model_version"])
+        if not list(models.glob("*/model_card.json")):
+            print("no model cards found - run `aiqf build` first", file=sys.stderr)
+            return 2
+        return 1 if failed else 0
+    if a.cmd == "quality":
+        from aiqf.backend import from_env
+        from aiqf.quality import results_frame, run_checks
+
+        backend = from_env(data)
+        res, _ = run_checks(backend, "adhoc")
+        df = results_frame(res)
+        if a.json:
+            print(df.to_json(orient="records", date_format="iso", indent=2))
+        else:
+            cols = ["scenario", "dimension", "check_name", "failed_rows", "rows_checked", "status"]
+            print(df[cols].to_string(index=False))
+        return 0
+    if a.cmd == "monitor-trino":
+        from aiqf.monitoring import trino_health
+
+        for name, df in trino_health().items():
+            print(f"\n== {name}\n{df.to_string(index=False)}")
+        return 0
+    if a.cmd == "ingest-junit":
+        import pandas as pd
+
+        from aiqf.datagen import junit_to_frame, write_parquet
+
+        df = junit_to_frame(a.xml, a.run_id)
+        write_parquet(pd.DataFrame(df), data / "lake" / "test_results", f"{a.run_id}.parquet")
+        print(f"ingested {len(df)} test results as {a.run_id}")
+        return 0
+    if a.cmd == "render-sql":
+        from aiqf.infra import write_all
+
+        for p in write_all(data):
+            print(f"wrote {p}")
+        return 0
+    if a.cmd == "serve":
+        import uvicorn
+
+        uvicorn.run("aiqf.api.app:app", host="0.0.0.0", port=a.port)
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

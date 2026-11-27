@@ -1,0 +1,38 @@
+{
+  "catalogs": [
+    { "user": "platform_admin", "allow": "all" },
+    { "user": "pipeline_svc", "catalog": "(pg|lake)", "allow": "read-only" },
+    { "user": "(exec_analyst|superset|qa_engineer|ml_service)", "catalog": "(pg|lake)", "allow": "read-only" },
+    { "catalog": "system", "allow": "none" },
+    { "allow": "none" }
+  ],
+  "schemas": [
+    { "user": "platform_admin", "owner": true },
+    { "user": "(pipeline_svc|exec_analyst|superset|qa_engineer|ml_service)", "schema": "(ops|quality)", "owner": false }
+  ],
+  "tables": [
+    { "user": "(platform_admin|pipeline_svc)", "privileges": ["SELECT", "INSERT", "DELETE", "OWNERSHIP"] },
+
+    { "user": "qa_engineer", "catalog": "lake", "schema": "quality", "privileges": ["SELECT"] },
+    { "user": "qa_engineer", "catalog": "pg", "schema": "ops", "privileges": ["SELECT"] },
+
+    { "user": "ml_service", "catalog": "pg", "schema": "ops", "table": "(hc_encounters|fin_transactions|mfg_supplier_lots)", "privileges": ["SELECT"] },
+    { "user": "ml_service", "catalog": "lake", "schema": "quality", "table": "(model_predictions|model_evaluations)", "privileges": ["SELECT"] },
+
+    { "user": "(exec_analyst|superset)", "catalog": "pg", "schema": "ops", "table": "hc_encounters", "privileges": ["SELECT"],
+      "columns": [
+        { "name": "encounter_id", "mask": "CAST('ENC-' || substr(to_hex(sha256(to_utf8(encounter_id))), 1, 10) AS VARCHAR(32))" },
+        { "name": "age", "mask": "CAST(floor(age / 10) * 10 AS DOUBLE)" }
+      ] },
+    { "user": "(exec_analyst|superset)", "catalog": "pg", "schema": "ops", "table": "fin_transactions", "privileges": ["SELECT"],
+      "columns": [ { "name": "txn_id", "mask": "CAST('TXN-' || substr(to_hex(sha256(to_utf8(txn_id))), 1, 10) AS VARCHAR(32))" } ] },
+    { "user": "(exec_analyst|superset)", "catalog": "pg", "schema": "ops", "table": "(mfg_supplier_lots|org_units)", "privileges": ["SELECT"] },
+    { "user": "(exec_analyst|superset)", "catalog": "lake", "schema": "quality", "table": "(quality_results|model_evaluations|model_predictions|test_results)", "privileges": ["SELECT"] },
+    { "user": "(exec_analyst|superset)", "catalog": "lake", "schema": "quality", "table": "audit_events", "privileges": [] }
+  ],
+  "system_information": [ { "user": "platform_admin", "allow": ["read", "write"] } ],
+  "queries": [
+    { "user": "platform_admin", "allow": ["execute", "view", "kill"] },
+    { "allow": ["execute"] }
+  ]
+}

@@ -1,0 +1,13 @@
+# Drop-in replacement for MinIO when its image is unavailable in your registry mirror:
+#   docker compose -f docker-compose.yml -f docker-compose.seaweedfs.yml up -d
+services:
+  objectstore:
+    image: chrislusf/seaweedfs:3.80
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printf '{"identities":[{"name":"aiqf","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" > /tmp/s3.json
+        exec weed server -dir=/data -volume.max=64 -master.volumeSizeLimitMB=64 -s3 -s3.port=9000 -s3.config=/tmp/s3.json
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}

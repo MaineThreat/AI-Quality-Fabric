@@ -1,0 +1,40 @@
+name: trino-integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  federated:
+    name: Federated SQL, access control and workload management on a live Trino cluster
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # SeaweedFS is the S3 store this workflow was verified with; drop the second -f to run against MinIO.
+      COMPOSE: docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.seaweedfs.yml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[dev]"
+      - name: Start PostgreSQL, object storage, Trino coordinator + worker
+        run: |
+          $COMPOSE build bootstrap
+          $COMPOSE up -d postgres objectstore lake-loader trino trino-worker trino-init
+          for i in $(seq 1 60); do [ "$($COMPOSE ps -a trino-init --format '{{.State}}')" = "exited" ] && break; sleep 5; done
+          $COMPOSE logs trino-init | tail -5
+      - name: Integration tests
+        run: pytest -m trino -p no:cacheprovider --junitxml=junit-trino.xml
+      - name: Cluster health report
+        if: always()
+        run: aiqf monitor-trino || true
+      - if: failure()
+        run: $COMPOSE logs --tail 80
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: trino-results, path: junit-trino.xml }

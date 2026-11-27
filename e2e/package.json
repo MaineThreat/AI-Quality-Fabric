@@ -1,0 +1,7 @@
+{
+  "name": "aiqf-e2e",
+  "private": true,
+  "description": "Browser tests for the review console and executive dashboard",
+  "scripts": { "test": "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=e2e-junit.xml" },
+  "devDependencies": { "playwright": "1.63.0" }
+}

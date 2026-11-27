@@ -1,0 +1,65 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Lint + unit/API/data-quality tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests
+      - run: pytest --cov=aiqf --cov-report=term --cov-report=xml --junitxml=junit-unit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: unit-test-results, path: "junit-unit.xml\ncoverage.xml" }
+
+  model-gate:
+    name: Train, evaluate and gate models
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e .
+      - run: aiqf build
+      - name: Release gate (fails the pipeline if any model breaches policy)
+        run: aiqf gate | tee gate.txt
+      - name: Infra DDL drift check
+        run: aiqf render-sql && git diff --exit-code -- infra/postgres sql/trino
+      - uses: actions/upload-artifact@v4
+        with:
+          name: governance-evidence
+          path: |
+            artifacts/models/*/model_card.json
+            reports/
+            gate.txt
+
+  e2e:
+    name: Container + browser tests
+    needs: model-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t aiqf:local .
+      - run: docker run -d --name api -p 8000:8000 aiqf:local
+      - run: for i in $(seq 1 30); do curl -sf localhost:8000/ready && break; sleep 2; done
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - working-directory: e2e
+        run: npm install && npx playwright install --with-deps chromium && npm test
+      - if: always()
+        run: docker logs api
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: e2e-results, path: e2e/e2e-junit.xml }

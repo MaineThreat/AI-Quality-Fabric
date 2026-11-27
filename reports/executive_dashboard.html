@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Quality Fabric - Executive Risk</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f6f7f9; --surface: #ffffff; --ink: #191919; --ink-2: #5f6368; --grid: #e7e7e7; --axis: #c2c2c2;
+  --border: rgba(11,11,11,0.10);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894;
+  --good: #0aac23; --good-ink: #006c10; --warn: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+  --ref: #8a8a8a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --border: rgba(255,255,255,0.10);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --good-ink: #53c556; --ref: #8f8f8f;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+  --border: rgba(255,255,255,0.10);
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --good-ink: #53c556; --ref: #8f8f8f;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1240px; margin: 0 auto; padding: 24px 16px 48px; }
+header { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: flex-end; justify-content: space-between; margin-bottom: 20px; }
+h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+h2 { font-size: 15px; margin: 0 0 4px; }
+.sub { color: var(--ink-2); margin: 2px 0 0; }
+.meta { color: var(--ink-2); font-size: 12px; text-align: right; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+.grid { display: grid; gap: 16px; }
+.tiles { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin-bottom: 16px; }
+.tile .label { color: var(--ink-2); font-size: 12px; }
+.tile .value { font-size: 28px; font-weight: 600; margin: 2px 0; }
+.tile .note { color: var(--ink-2); font-size: 12px; }
+.three { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); margin-bottom: 16px; }
+.two { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); margin-bottom: 16px; }
+@media (max-width: 520px) { .two { grid-template-columns: 1fr; } }
+.scen-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.pill { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--ink-2); margin-left: auto; white-space: nowrap; }
+dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 12px 0 0; }
+dt { color: var(--ink-2); }
+dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.status { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.st-good .dot { background: var(--good); } .st-warn .dot { background: var(--warn); }
+.st-serious .dot { background: var(--serious); } .st-critical .dot { background: var(--critical); }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; color: var(--ink-2); font-size: 12px; margin: 6px 0 4px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 14px; height: 2px; display: inline-block; border-radius: 1px; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { fill: var(--ink-2); font-size: 11px; font-family: inherit; }
+.chart-wrap { position: relative; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+       box-shadow: 0 4px 16px rgba(0,0,0,.12); border-radius: 8px; padding: 8px 10px; font-size: 12px; opacity: 0; transition: opacity .1s; min-width: 140px; z-index: 5; }
+.tip b { display: block; margin-bottom: 4px; }
+.tip .row { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+.tip .row span:first-child { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 7px 8px; border-bottom: 1px solid var(--grid); text-align: left; vertical-align: top; }
+th { color: var(--ink-2); font-weight: 500; font-size: 12px; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.scroll { overflow-x: auto; }
+details { margin-top: 8px; color: var(--ink-2); font-size: 12px; }
+details summary { cursor: pointer; }
+.risk { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--grid); }
+.risk:last-child { border-bottom: 0; }
+.risk .what { font-weight: 500; }
+.risk .why { color: var(--ink-2); grid-column: 2; font-size: 13px; }
+.muted { color: var(--ink-2); }
+footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>AI Quality Fabric &middot; Executive performance &amp; risk</h1>
+      <p class="sub">Healthcare quality, financial risk and supplier quality on one governed data and AI platform</p>
+    </div>
+    <div class="meta" id="meta"></div>
+  </header>
+
+  <section class="grid tiles" id="tiles" aria-label="Headline indicators"></section>
+  <section class="grid three" id="scenarios" aria-label="Scenario status"></section>
+
+  <section class="grid two">
+    <div class="card">
+      <h2>Model discrimination by week</h2>
+      <p class="sub">Holdout-to-production AUC; release gate at 0.70</p>
+      <div class="legend" id="lg-auc"></div>
+      <div class="chart-wrap" id="ch-auc"></div>
+      <details><summary>Table view</summary><div class="scroll" id="tb-auc"></div></details>
+    </div>
+    <div class="card">
+      <h2>Input drift on the monitored feature</h2>
+      <p class="sub">Population Stability Index vs. training window; action threshold 0.25</p>
+      <div class="legend" id="lg-psi"></div>
+      <div class="chart-wrap" id="ch-psi"></div>
+      <details><summary>Table view</summary><div class="scroll" id="tb-psi"></div></details>
+    </div>
+  </section>
+
+  <section class="grid two">
+    <div class="card">
+      <h2>Risks requiring a decision</h2>
+      <p class="sub">Generated from quality checks, monitoring and the oversight queue</p>
+      <div id="risks"></div>
+    </div>
+    <div class="card">
+      <h2>Data quality controls &middot; latest run</h2>
+      <p class="sub">Checks passed / executed, by quality dimension</p>
+      <div class="scroll" id="dq"></div>
+    </div>
+  </section>
+
+  <section class="grid two">
+    <div class="card">
+      <h2>Automated test pass rate by CI run</h2>
+      <p class="sub">API contract, data quality, model gate, governance and UI suites</p>
+      <div class="chart-wrap" id="ch-ci"></div>
+    </div>
+    <div class="card">
+      <h2>Unstable tests &middot; last 30 runs</h2>
+      <p class="sub">Failures concentrated in a test point to flakiness or a regression</p>
+      <div class="scroll" id="flaky"></div>
+    </div>
+  </section>
+
+  <footer id="foot"></footer>
+</main>
+<script>
+const K = {"generated_at": "2026-11-27T20:44:20Z", "backend": "duckdb-local", "scenarios": {"healthcare": {"title": "Healthcare quality management", "use_case": "30-day readmission risk to target discharge follow-up", "unit_label": "Facility", "risk_tier": "high", "model_version": "healthcare-v20261127-25fd862d", "gate_passed": true, "holdout_auc": 0.7378, "production_since": "2026-09-21", "scored": 620, "routed": 264, "events": 123, "events_caught": 70, "avg_latency_ms": 17.6, "pending_reviews": 4, "decided_reviews": 8, "overrides": 2, "recurring": [{"unit_id": "FAC-007", "unit_name": "Facility 007", "region": "east", "accountable_owner": "owner_hea_2", "events_4w": 19.0, "n_4w": 35.0, "rate_4w": 0.543, "baseline_rate": 0.153}], "volume_anomalies": [{"day": "2026-06-30T00:00:00.000", "n": 28, "expected": 16.89, "z_score": 3.05}, {"day": "2026-08-29T00:00:00.000", "n": 86, "expected": 15.36, "z_score": 17.07}], "model_alerts": [{"window_start": "2026-08-24T00:00:00.000", "model_version": "healthcare-v20261127-25fd862d", "auc": 0.688, "baseline_auc": 0.812, "psi": 0.028, "brier": 0.138, "reason": "auc_below_gate"}, {"window_start": "2026-09-14T00:00:00.000", "model_version": "healthcare-v20261127-25fd862d", "auc": 0.694, "baseline_auc": 0.812, "psi": 0.067, "brier": 0.158, "reason": "auc_below_gate"}, {"window_start": "2026-09-21T00:00:00.000", "model_version": "healthcare-v20261127-25fd862d", "auc": 0.645, "baseline_auc": 0.812, "psi": 0.029, "brier": 0.185, "reason": "auc_below_gate"}, {"window_start": "2026-09-28T00:00:00.000", "model_version": "healthcare-v20261127-25fd862d", "auc": 0.695, "baseline_auc": 0.812, "psi": 1.812, "brier": 0.163, "reason": "auc_below_gate"}, {"window_start": "2026-10-05T00:00:00.000", "model_version": "healthcare-v20261127-25fd862d", "auc": 0.692, "baseline_auc": 0.812, "psi": 2.265, "brier": 0.151, "reason": "auc_below_gate"}, {"window_start": "2026-10-12T00:00:00.000", "model_version": "healthcare-v20261127-25fd862d", "auc": 0.617, "baseline_auc": 0.812, "psi": 1.975, "brier": 0.163, "reason": "auc_below_gate"}, {"window_start": "2026-10-19T00:00:00.000", "model_version": "healthcare-v20261127-25fd862d", "auc": 0.59, "baseline_auc": 0.812, "psi": 2.116, "brier": 0.185, "reason": "auc_below_gate"}]}, "finance": {"title": "Financial risk intelligence", "use_case": "Transaction fraud risk scoring with analyst review", "unit_label": "Merchant", "risk_tier": "high", "model_version": "finance-v20261127-3139401b", "gate_passed": true, "holdout_auc": 0.7654, "production_since": "2026-09-18", "scored": 618, "routed": 168, "events": 62, "events_caught": 33, "avg_latency_ms": 17.5, "pending_reviews": 4, "decided_reviews": 8, "overrides": 4, "recurring": [{"unit_id": "MER-007", "unit_name": "Merchant 007", "region": "east", "accountable_owner": "owner_fin_2", "events_4w": 11.0, "n_4w": 26.0, "rate_4w": 0.423, "baseline_rate": 0.074}], "volume_anomalies": [{"day": "2026-08-29T00:00:00.000", "n": 100, "expected": 17.36, "z_score": 16.04}], "model_alerts": [{"window_start": "2026-08-24T00:00:00.000", "model_version": "finance-v20261127-3139401b", "auc": 0.844, "baseline_auc": 0.844, "psi": 0.274, "brier": 0.055, "reason": "drift"}, {"window_start": "2026-09-14T00:00:00.000", "model_version": "finance-v20261127-3139401b", "auc": 0.611, "baseline_auc": 0.844, "psi": 0.097, "brier": 0.127, "reason": "auc_below_gate"}, {"window_start": "2026-09-21T00:00:00.000", "model_version": "finance-v20261127-3139401b", "auc": 0.774, "baseline_auc": 0.844, "psi": 0.053, "brier": 0.102, "reason": "auc_degraded"}, {"window_start": "2026-09-28T00:00:00.000", "model_version": "finance-v20261127-3139401b", "auc": 0.675, "baseline_auc": 0.844, "psi": 5.688, "brier": 0.101, "reason": "auc_below_gate"}, {"window_start": "2026-10-05T00:00:00.000", "model_version": "finance-v20261127-3139401b", "auc": 0.78, "baseline_auc": 0.844, "psi": 5.599, "brier": 0.087, "reason": "auc_degraded"}, {"window_start": "2026-10-12T00:00:00.000", "model_version": "finance-v20261127-3139401b", "auc": 0.886, "baseline_auc": 0.844, "psi": 5.638, "brier": 0.062, "reason": "drift"}, {"window_start": "2026-10-19T00:00:00.000", "model_version": "finance-v20261127-3139401b", "auc": 0.853, "baseline_auc": 0.844, "psi": 5.747, "brier": 0.053, "reason": "drift"}]}, "manufacturing": {"title": "Manufacturing supplier quality", "use_case": "Incoming supplier lot defect risk for inspection prioritisation", "unit_label": "Supplier", "risk_tier": "limited", "model_version": "manufacturing-v20261127-ff511842", "gate_passed": true, "holdout_auc": 0.7781, "production_since": "2026-09-19", "scored": 611, "routed": 181, "events": 100, "events_caught": 58, "avg_latency_ms": 17.5, "pending_reviews": 4, "decided_reviews": 8, "overrides": 1, "recurring": [{"unit_id": "SUP-007", "unit_name": "Supplier 007", "region": "east", "accountable_owner": "owner_man_2", "events_4w": 16.0, "n_4w": 34.0, "rate_4w": 0.471, "baseline_rate": 0.132}], "volume_anomalies": [{"day": "2026-06-03T00:00:00.000", "n": 27, "expected": 16.54, "z_score": 3.37}, {"day": "2026-08-29T00:00:00.000", "n": 61, "expected": 17.07, "z_score": 14.99}], "model_alerts": [{"window_start": "2026-09-21T00:00:00.000", "model_version": "manufacturing-v20261127-ff511842", "auc": 0.567, "baseline_auc": 0.743, "psi": 0.101, "brier": 0.14, "reason": "auc_below_gate"}, {"window_start": "2026-09-28T00:00:00.000", "model_version": "manufacturing-v20261127-ff511842", "auc": 0.811, "baseline_auc": 0.743, "psi": 1.94, "brier": 0.11, "reason": "drift"}, {"window_start": "2026-10-05T00:00:00.000", "model_version": "manufacturing-v20261127-ff511842", "auc": 0.729, "baseline_auc": 0.743, "psi": 1.657, "brier": 0.134, "reason": "drift"}, {"window_start": "2026-10-12T00:00:00.000", "model_version": "manufacturing-v20261127-ff511842", "auc": 0.737, "baseline_auc": 0.743, "psi": 1.271, "brier": 0.119, "reason": "drift"}, {"window_start": "2026-10-19T00:00:00.000", "model_version": "manufacturing-v20261127-ff511842", "auc": 0.785, "baseline_auc": 0.743, "psi": 1.253, "brier": 0.121, "reason": "drift"}]}}, "dq": [{"scenario": "finance", "dimension": "anomaly", "checks": 1, "passed": 0.0}, {"scenario": "finance", "dimension": "completeness", "checks": 5, "passed": 5.0}, {"scenario": "finance", "dimension": "consistency", "checks": 2, "passed": 1.0}, {"scenario": "finance", "dimension": "model", "checks": 1, "passed": 0.0}, {"scenario": "finance", "dimension": "recurring_defect", "checks": 1, "passed": 0.0}, {"scenario": "finance", "dimension": "uniqueness", "checks": 1, "passed": 1.0}, {"scenario": "finance", "dimension": "validity", "checks": 6, "passed": 6.0}, {"scenario": "healthcare", "dimension": "anomaly", "checks": 1, "passed": 0.0}, {"scenario": "healthcare", "dimension": "completeness", "checks": 6, "passed": 6.0}, {"scenario": "healthcare", "dimension": "consistency", "checks": 2, "passed": 2.0}, {"scenario": "healthcare", "dimension": "model", "checks": 1, "passed": 0.0}, {"scenario": "healthcare", "dimension": "recurring_defect", "checks": 1, "passed": 0.0}, {"scenario": "healthcare", "dimension": "uniqueness", "checks": 1, "passed": 1.0}, {"scenario": "healthcare", "dimension": "validity", "checks": 7, "passed": 7.0}, {"scenario": "manufacturing", "dimension": "anomaly", "checks": 1, "passed": 0.0}, {"scenario": "manufacturing", "dimension": "completeness", "checks": 6, "passed": 6.0}, {"scenario": "manufacturing", "dimension": "consistency", "checks": 2, "passed": 2.0}, {"scenario": "manufacturing", "dimension": "model", "checks": 1, "passed": 0.0}, {"scenario": "manufacturing", "dimension": "recurring_defect", "checks": 1, "passed": 0.0}, {"scenario": "manufacturing", "dimension": "uniqueness", "checks": 1, "passed": 1.0}, {"scenario": "manufacturing", "dimension": "validity", "checks": 7, "passed": 7.0}], "evals": [{"scenario": "finance", "window_start": "2026-08-24", "rows": 205, "auc": 0.8442, "brier": 0.0553, "psi_drift_feature": 0.2741, "drift_feature": "device_risk_score"}, {"scenario": "finance", "window_start": "2026-08-31", "rows": 124, "auc": 0.8164, "brier": 0.0431, "psi_drift_feature": 0.066, "drift_feature": "device_risk_score"}, {"scenario": "finance", "window_start": "2026-09-07", "rows": 128, "auc": 0.864, "brier": 0.0637, "psi_drift_feature": 0.0866, "drift_feature": "device_risk_score"}, {"scenario": "finance", "window_start": "2026-09-14", "rows": 113, "auc": 0.6108, "brier": 0.127, "psi_drift_feature": 0.0968, "drift_feature": "device_risk_score"}, {"scenario": "finance", "window_start": "2026-09-21", "rows": 102, "auc": 0.7744, "brier": 0.1015, "psi_drift_feature": 0.0534, "drift_feature": "device_risk_score"}, {"scenario": "finance", "window_start": "2026-09-28", "rows": 110, "auc": 0.6752, "brier": 0.1006, "psi_drift_feature": 5.6884, "drift_feature": "device_risk_score"}, {"scenario": "finance", "window_start": "2026-10-05", "rows": 118, "auc": 0.7799, "brier": 0.0866, "psi_drift_feature": 5.5991, "drift_feature": "device_risk_score"}, {"scenario": "finance", "window_start": "2026-10-12", "rows": 110, "auc": 0.886, "brier": 0.0618, "psi_drift_feature": 5.6377, "drift_feature": "device_risk_score"}, {"scenario": "finance", "window_start": "2026-10-19", "rows": 113, "auc": 0.8531, "brier": 0.0531, "psi_drift_feature": 5.7472, "drift_feature": "device_risk_score"}, {"scenario": "healthcare", "window_start": "2026-08-17", "rows": 87, "auc": 0.8122, "brier": 0.0959, "psi_drift_feature": 0.0612, "drift_feature": "comorbidity_index"}, {"scenario": "healthcare", "window_start": "2026-08-24", "rows": 183, "auc": 0.6882, "brier": 0.1375, "psi_drift_feature": 0.028, "drift_feature": "comorbidity_index"}, {"scenario": "healthcare", "window_start": "2026-08-31", "rows": 119, "auc": 0.7788, "brier": 0.0983, "psi_drift_feature": 0.085, "drift_feature": "comorbidity_index"}, {"scenario": "healthcare", "window_start": "2026-09-07", "rows": 109, "auc": 0.7668, "brier": 0.1099, "psi_drift_feature": 0.0688, "drift_feature": "comorbidity_index"}, {"scenario": "healthcare", "window_start": "2026-09-14", "rows": 104, "auc": 0.6942, "brier": 0.1582, "psi_drift_feature": 0.0671, "drift_feature": "comorbidity_index"}, {"scenario": "healthcare", "window_start": "2026-09-21", "rows": 105, "auc": 0.6451, "brier": 0.1852, "psi_drift_feature": 0.0291, "drift_feature": "comorbidity_index"}, {"scenario": "healthcare", "window_start": "2026-09-28", "rows": 108, "auc": 0.6945, "brier": 0.1629, "psi_drift_feature": 1.8115, "drift_feature": "comorbidity_index"}, {"scenario": "healthcare", "window_start": "2026-10-05", "rows": 120, "auc": 0.6917, "brier": 0.1509, "psi_drift_feature": 2.2653, "drift_feature": "comorbidity_index"}, {"scenario": "healthcare", "window_start": "2026-10-12", "rows": 120, "auc": 0.617, "brier": 0.1627, "psi_drift_feature": 1.9754, "drift_feature": "comorbidity_index"}, {"scenario": "healthcare", "window_start": "2026-10-19", "rows": 131, "auc": 0.5898, "brier": 0.1849, "psi_drift_feature": 2.1164, "drift_feature": "comorbidity_index"}, {"scenario": "manufacturing", "window_start": "2026-08-17", "rows": 101, "auc": 0.7428, "brier": 0.0698, "psi_drift_feature": 0.1197, "drift_feature": "cpk"}, {"scenario": "manufacturing", "window_start": "2026-08-24", "rows": 163, "auc": 0.7579, "brier": 0.0857, "psi_drift_feature": 0.2013, "drift_feature": "cpk"}, {"scenario": "manufacturing", "window_start": "2026-08-31", "rows": 111, "auc": 0.8579, "brier": 0.0838, "psi_drift_feature": 0.0697, "drift_feature": "cpk"}, {"scenario": "manufacturing", "window_start": "2026-09-07", "rows": 127, "auc": 0.7513, "brier": 0.132, "psi_drift_feature": 0.0383, "drift_feature": "cpk"}, {"scenario": "manufacturing", "window_start": "2026-09-14", "rows": 114, "auc": 0.7991, "brier": 0.1441, "psi_drift_feature": 0.0599, "drift_feature": "cpk"}, {"scenario": "manufacturing", "window_start": "2026-09-21", "rows": 97, "auc": 0.5671, "brier": 0.1399, "psi_drift_feature": 0.101, "drift_feature": "cpk"}, {"scenario": "manufacturing", "window_start": "2026-09-28", "rows": 125, "auc": 0.8115, "brier": 0.1096, "psi_drift_feature": 1.9397, "drift_feature": "cpk"}, {"scenario": "manufacturing", "window_start": "2026-10-05", "rows": 97, "auc": 0.7294, "brier": 0.1343, "psi_drift_feature": 1.6573, "drift_feature": "cpk"}, {"scenario": "manufacturing", "window_start": "2026-10-12", "rows": 118, "auc": 0.7367, "brier": 0.1194, "psi_drift_feature": 1.271, "drift_feature": "cpk"}, {"scenario": "manufacturing", "window_start": "2026-10-19", "rows": 112, "auc": 0.7855, "brier": 0.1211, "psi_drift_feature": 1.2534, "drift_feature": "cpk"}], "ci": [{"run_id": "ci-0000", "executed_at": "2026-05-01T10:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0001", "executed_at": "2026-05-04T10:00:00.000", "tests": 15, "passed": 14.0}, {"run_id": "ci-0002", "executed_at": "2026-05-07T12:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0003", "executed_at": "2026-05-10T10:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0004", "executed_at": "2026-05-13T09:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0005", "executed_at": "2026-05-16T10:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0006", "executed_at": "2026-05-19T11:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0007", "executed_at": "2026-05-22T13:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0008", "executed_at": "2026-05-25T10:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0009", "executed_at": "2026-05-28T15:00:00.000", "tests": 15, "passed": 14.0}, {"run_id": "ci-0010", "executed_at": "2026-05-31T13:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0011", "executed_at": "2026-06-03T16:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0012", "executed_at": "2026-06-06T10:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0013", "executed_at": "2026-06-09T16:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0014", "executed_at": "2026-06-12T15:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0015", "executed_at": "2026-06-15T16:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0016", "executed_at": "2026-06-18T13:00:00.000", "tests": 15, "passed": 14.0}, {"run_id": "ci-0017", "executed_at": "2026-06-21T14:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0018", "executed_at": "2026-06-24T14:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0019", "executed_at": "2026-06-27T09:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0020", "executed_at": "2026-06-30T11:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0021", "executed_at": "2026-07-03T15:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0022", "executed_at": "2026-07-06T14:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0023", "executed_at": "2026-07-09T16:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0024", "executed_at": "2026-07-12T11:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0025", "executed_at": "2026-07-15T14:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0026", "executed_at": "2026-07-18T12:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0027", "executed_at": "2026-07-21T15:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0028", "executed_at": "2026-07-24T15:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0029", "executed_at": "2026-07-27T13:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0030", "executed_at": "2026-07-30T13:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0031", "executed_at": "2026-08-02T09:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0032", "executed_at": "2026-08-05T13:00:00.000", "tests": 15, "passed": 14.0}, {"run_id": "ci-0033", "executed_at": "2026-08-08T16:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0034", "executed_at": "2026-08-11T12:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0035", "executed_at": "2026-08-14T15:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0036", "executed_at": "2026-08-17T11:00:00.000", "tests": 15, "passed": 14.0}, {"run_id": "ci-0037", "executed_at": "2026-08-20T10:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0038", "executed_at": "2026-08-23T16:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0039", "executed_at": "2026-08-26T12:00:00.000", "tests": 15, "passed": 14.0}, {"run_id": "ci-0040", "executed_at": "2026-08-29T09:00:00.000", "tests": 15, "passed": 14.0}, {"run_id": "ci-0041", "executed_at": "2026-09-01T16:00:00.000", "tests": 15, "passed": 14.0}, {"run_id": "ci-0042", "executed_at": "2026-09-04T16:00:00.000", "tests": 15, "passed": 14.0}, {"run_id": "ci-0043", "executed_at": "2026-09-07T14:00:00.000", "tests": 15, "passed": 14.0}, {"run_id": "ci-0044", "executed_at": "2026-09-10T10:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0045", "executed_at": "2026-09-13T11:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0046", "executed_at": "2026-09-16T14:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0047", "executed_at": "2026-09-19T11:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0048", "executed_at": "2026-09-22T14:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0049", "executed_at": "2026-09-25T12:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0050", "executed_at": "2026-09-28T13:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0051", "executed_at": "2026-10-01T10:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0052", "executed_at": "2026-10-04T09:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0053", "executed_at": "2026-10-07T14:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0054", "executed_at": "2026-10-10T11:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0055", "executed_at": "2026-10-13T10:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0056", "executed_at": "2026-10-16T13:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0057", "executed_at": "2026-10-19T15:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0058", "executed_at": "2026-10-22T09:00:00.000", "tests": 15, "passed": 15.0}, {"run_id": "ci-0059", "executed_at": "2026-10-25T12:00:00.000", "tests": 15, "passed": 15.0}], "flaky": [{"suite": "model_gate", "test_name": "test_psi_gate", "executions": 30, "failures": 4.0, "failure_rate": 0.133}, {"suite": "e2e_ui", "test_name": "review_console_approve", "executions": 30, "failures": 3.0, "failure_rate": 0.1}], "audit": {"valid": true, "events": 66, "head_hash": "89767e97513802f7d6bcbdea8bc5b3d26031b4e452953fee3400ff2b6474ba31"}};
+const SC = ["healthcare", "finance", "manufacturing"];
+const COLOR = { healthcare: "var(--s1)", finance: "var(--s2)", manufacturing: "var(--s3)" };
+const SHORT = { healthcare: "Healthcare", finance: "Finance", manufacturing: "Manufacturing" };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pct = (a, b) => (b ? (100 * a / b) : 0).toFixed(0) + "%";
+const fmt = (n) => Number(n).toLocaleString("en-US");
+const status = (lvl, text) => `<span class="status st-${lvl}"><i class="dot" aria-hidden="true"></i>${esc(text)}</span>`;
+const NS = "http://www.w3.org/2000/svg";
+
+function render() {
+  if (!K) { document.body.innerHTML = "<main><p>No KPI payload. Run <code>aiqf build</code>.</p></main>"; return; }
+  const S = K.scenarios;
+  $("meta").innerHTML = `Generated ${esc(K.generated_at.replace("T", " ").replace("Z", " UTC"))}<br>Query engine: ${esc(K.backend)} &middot; Audit chain: ${K.audit.valid ? status("good", "verified (" + fmt(K.audit.events) + " events)") : status("critical", "BROKEN")}`;
+
+  // ---- headline tiles
+  const sum = (f) => SC.reduce((a, k) => a + S[k][f], 0);
+  const latest = {}; for (const e of K.evals) latest[e.scenario] = e;
+  const inGate = SC.filter((k) => latest[k] && latest[k].auc >= 0.70 && latest[k].psi_drift_feature <= 0.25).length;
+  const dqPass = K.dq.reduce((a, r) => a + r.passed, 0), dqAll = K.dq.reduce((a, r) => a + r.checks, 0);
+  const tiles = [
+    ["Adverse events caught by AI-assisted review", pct(sum("events_caught"), sum("events")), `${fmt(sum("events_caught"))} of ${fmt(sum("events"))} in the production window`],
+    ["Cases routed to review or inspection", pct(sum("routed"), sum("scored")), `${fmt(sum("scored") - sum("routed"))} of ${fmt(sum("scored"))} cleared without manual work`],
+    ["Data quality checks passing", pct(dqPass, dqAll), `${dqPass} of ${dqAll} checks, latest run`],
+    ["Models within gate this week", `${inGate} / ${SC.length}`, "AUC ≥ 0.70 and drift PSI ≤ 0.25"],
+    ["Human decisions pending", fmt(sum("pending_reviews")), `${fmt(sum("decided_reviews"))} decided, ${fmt(sum("overrides"))} model overrides`],
+  ];
+  $("tiles").innerHTML = tiles.map(([l, v, n]) => `<div class="card tile"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="note">${esc(n)}</div></div>`).join("");
+
+  // ---- scenario cards
+  $("scenarios").innerHTML = SC.map((k) => {
+    const s = S[k], L = latest[k] || {};
+    const auc = L.auc >= 0.70 ? status("good", L.auc.toFixed(2)) : status("critical", (L.auc ?? 0).toFixed(2) + " below gate");
+    const psi = L.psi_drift_feature > 0.25 ? status("serious", L.psi_drift_feature.toFixed(2) + " shifted") : status("good", (L.psi_drift_feature ?? 0).toFixed(2));
+    const rec = s.recurring.length ? status("warn", s.recurring.map((r) => r.unit_id).join(", ")) : status("good", "none");
+    return `<article class="card" data-scenario="${k}">
+      <div class="scen-head"><span class="swatch" style="background:${COLOR[k]}"></span><h2>${esc(s.title)}</h2><span class="pill">${esc(s.risk_tier)} risk</span></div>
+      <div class="sub">${esc(s.use_case)}</div>
+      <dl>
+        <dt>Release gate (${esc(s.model_version.split("-").slice(1, 2))})</dt><dd>${s.gate_passed ? status("good", "passed") : status("critical", "blocked")}</dd>
+        <dt>Holdout AUC</dt><dd>${s.holdout_auc.toFixed(2)}</dd>
+        <dt>Latest weekly AUC</dt><dd>${auc}</dd>
+        <dt>Drift PSI &middot; ${esc(L.drift_feature || "")}</dt><dd>${psi}</dd>
+        <dt>Events caught</dt><dd>${pct(s.events_caught, s.events)} <span class="muted">(${s.events_caught}/${s.events})</span></dd>
+        <dt>Reviews pending / decided</dt><dd>${s.pending_reviews} / ${s.decided_reviews}</dd>
+        <dt>Recurring ${esc(s.unit_label.toLowerCase())} issues</dt><dd>${rec}</dd>
+      </dl></article>`;
+  }).join("");
+
+  // ---- charts
+  const series = (f) => SC.map((k) => ({ key: k, name: SHORT[k], color: COLOR[k], pts: K.evals.filter((e) => e.scenario === k).map((e) => ({ x: e.window_start.slice(0, 10), y: e[f] })) }));
+  lineChart("ch-auc", "lg-auc", "tb-auc", series("auc"), { min: 0.4, max: 1.0, ticks: 6, ref: 0.70, refLabel: "gate 0.70", digits: 2 });
+  const psiS = series("psi_drift_feature");
+  const psiMax = Math.max(1, ...psiS.flatMap((s) => s.pts.map((p) => p.y)));
+  const psiTop = Math.ceil(psiMax);
+  lineChart("ch-psi", "lg-psi", "tb-psi", psiS, { min: 0, max: psiTop, ticks: psiTop, ref: 0.25, refLabel: "0.25", digits: 2 });
+  const ci = K.ci.map((r) => ({ x: r.run_id, y: r.passed / r.tests }));
+  lineChart("ch-ci", null, null, [{ key: "ci", name: "Pass rate", color: "var(--s1)", pts: ci }], { min: 0.8, max: 1.0, ticks: 4, digits: 3, pctAxis: true, height: 200 });
+
+  // ---- DQ matrix
+  const dims = [...new Set(K.dq.map((r) => r.dimension))];
+  const cell = (k, d) => { const r = K.dq.find((x) => x.scenario === k && x.dimension === d); if (!r) return "<td class='num muted'>-</td>";
+    const lvl = r.passed === r.checks ? "good" : "critical"; return `<td class="num">${status(lvl, r.passed + "/" + r.checks)}</td>`; };
+  $("dq").innerHTML = `<table><thead><tr><th>Scenario</th>${dims.map((d) => `<th class="num">${esc(d.replace("_", " "))}</th>`).join("")}</tr></thead>
+    <tbody>${SC.map((k) => `<tr><td>${SHORT[k]}</td>${dims.map((d) => cell(k, d)).join("")}</tr>`).join("")}</tbody></table>`;
+
+  // ---- risks
+  const risks = [];
+  for (const k of SC) {
+    const s = S[k];
+    for (const r of s.recurring) risks.push(["serious", `${SHORT[k]}: ${r.unit_id} ${s.unit_label.toLowerCase()} event rate ${(r.rate_4w * 100).toFixed(0)}% vs ${(r.baseline_rate * 100).toFixed(0)}% baseline`, `Rolling 4 weeks, ${r.events_4w} events in ${r.n_4w}. Accountable owner: ${r.accountable_owner || "unassigned"}. Recommend corrective action (CAPA / 8D).`]);
+    const drifted = s.model_alerts.filter((a) => a.reason === "drift");
+    if (drifted.length) risks.push(["serious", `${SHORT[k]}: input drift on ${(latest[k] || {}).drift_feature} for ${drifted.length} week(s)`, "Upstream measurement change suspected. Hold model refresh until the source is reconciled; keep human review in place."]);
+    const deg = s.model_alerts.filter((a) => a.reason !== "drift");
+    if (deg.length) risks.push(["critical", `${SHORT[k]}: model performance below baseline in ${deg.length} week(s)`, `Lowest weekly AUC ${Math.min(...deg.map((a) => a.auc)).toFixed(2)}. Trigger model risk review; recalibrate or retrain on validated data.`]);
+    if (s.volume_anomalies.length) risks.push(["warn", `${SHORT[k]}: ingestion volume anomaly on ${s.volume_anomalies.map((a) => a.day.slice(0, 10)).join(", ")}`, `z-score ${s.volume_anomalies.map((a) => a.z_score).join(", ")} against the trailing 28 days. Likely replayed batch; confirm with the data owner.`]);
+  }
+  const fails = K.dq.filter((r) => r.passed < r.checks);
+  for (const f of fails.filter((f) => f.dimension === "consistency")) risks.push(["critical", `${SHORT[f.scenario]}: ${f.checks - f.passed} referential consistency control(s) failing`, "Predictions reference records that no longer exist in the system of record (federated check across PostgreSQL and object storage)."]);
+  const order = { critical: 0, serious: 1, warn: 2 };
+  risks.sort((a, b) => order[a[0]] - order[b[0]]);
+  const label = { critical: "Critical", serious: "Serious", warn: "Watch" };
+  $("risks").innerHTML = risks.slice(0, 8).map(([lvl, what, why]) => `<div class="risk">${status(lvl, label[lvl])}<div class="what">${esc(what)}</div><div class="why">${esc(why)}</div></div>`).join("") || "<p class='muted'>No open risks.</p>";
+
+  // ---- flaky tests
+  $("flaky").innerHTML = `<table><thead><tr><th>Suite</th><th>Test</th><th class="num">Failures</th><th class="num">Rate</th></tr></thead><tbody>${
+    K.flaky.slice(0, 6).map((r) => `<tr><td>${esc(r.suite)}</td><td>${esc(r.test_name)}</td><td class="num">${r.failures}/${r.executions}</td><td class="num">${(r.failure_rate * 100).toFixed(0)}%</td></tr>`).join("")}</tbody></table>`;
+
+  $("foot").innerHTML = `Synthetic demonstration data. Every figure is computed by SQL over the <code>pg</code> (PostgreSQL) and <code>lake</code> (Parquet on object storage) catalogs; evidence packs under <code>reports/evidence/</code>.`;
+}
+
+function lineChart(id, legendId, tableId, series, o) {
+  const W = 560, H = o.height || 240, m = { l: 40, r: 16, t: 10, b: 26 };
+  const xs = [...new Set(series.flatMap((s) => s.pts.map((p) => p.x)))].sort();
+  const X = (x) => m.l + (xs.length < 2 ? 0 : xs.indexOf(x) * (W - m.l - m.r) / (xs.length - 1));
+  const Y = (y) => m.t + (1 - (Math.min(Math.max(y, o.min), o.max) - o.min) / (o.max - o.min)) * (H - m.t - m.b);
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("role", "img");
+  const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text != null) e.textContent = text; svg.appendChild(e); return e; };
+  const ticks = o.ticks || 5;
+  for (let i = 0; i <= ticks; i++) {
+    const v = o.min + (o.max - o.min) * i / ticks, y = Y(v);
+    el("line", { x1: m.l, x2: W - m.r, y1: y, y2: y, stroke: i === 0 ? "var(--axis)" : "var(--grid)", "stroke-width": 1 });
+    el("text", { x: m.l - 6, y: y + 4, "text-anchor": "end" }, o.pctAxis ? (v * 100).toFixed(0) + "%" : v.toFixed(o.max - o.min >= 3 ? 0 : 1));
+  }
+  const step = Math.max(1, Math.ceil(xs.length / 6));
+  xs.forEach((x, i) => { if (i % step === 0) el("text", { x: X(x), y: H - 6, "text-anchor": "middle" }, x.length === 10 ? x.slice(5) : x.replace("ci-", "#")); });
+  if (o.ref != null) {
+    el("line", { x1: m.l, x2: W - m.r, y1: Y(o.ref), y2: Y(o.ref), stroke: "var(--ref)", "stroke-dasharray": "4 4", "stroke-width": 1 });
+    el("text", { x: W - m.r, y: Y(o.ref) - 4, "text-anchor": "end" }, o.refLabel);
+  }
+  for (const s of series) {
+    el("path", { d: s.pts.map((p, i) => `${i ? "L" : "M"}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join(""), fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" });
+  }
+  const cross = el("line", { y1: m.t, y2: H - m.b, stroke: "var(--axis)", "stroke-width": 1, opacity: 0 });
+  const dots = series.map((s) => el("circle", { r: 4, fill: s.color, stroke: "var(--surface)", "stroke-width": 2, opacity: 0 }));
+  const hit = el("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" });
+  const wrap = $(id); wrap.appendChild(svg);
+  const tip = document.createElement("div"); tip.className = "tip"; wrap.appendChild(tip);
+  const move = (ev) => {
+    const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width;
+    let best = xs[0], bd = Infinity; for (const x of xs) { const d = Math.abs(X(x) - px); if (d < bd) { bd = d; best = x; } }
+    cross.setAttribute("x1", X(best)); cross.setAttribute("x2", X(best)); cross.setAttribute("opacity", 1);
+    let rows = "";
+    series.forEach((s, i) => { const p = s.pts.find((q) => q.x === best); if (p) { dots[i].setAttribute("cx", X(best)); dots[i].setAttribute("cy", Y(p.y)); dots[i].setAttribute("opacity", 1);
+      rows += `<div class="row"><span><i class="dot" style="background:${s.color}"></i>${esc(s.name)}</span><span>${o.pctAxis ? (p.y * 100).toFixed(1) + "%" : p.y.toFixed(o.digits)}</span></div>`; } else dots[i].setAttribute("opacity", 0); });
+    tip.innerHTML = `<b>${esc(best.length === 10 ? "Week of " + best : best)}</b>${rows}`;
+    const left = X(best) / W * r.width; tip.style.left = Math.min(left + 12, r.width - 160) + "px"; tip.style.top = "8px"; tip.style.opacity = 1;
+  };
+  hit.addEventListener("pointermove", move);
+  hit.addEventListener("pointerleave", () => { tip.style.opacity = 0; cross.setAttribute("opacity", 0); dots.forEach((d) => d.setAttribute("opacity", 0)); });
+  if (legendId) $(legendId).innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("");
+  if (tableId) $(tableId).innerHTML = `<table><thead><tr><th>Week</th>${series.map((s) => `<th class="num">${esc(s.name)}</th>`).join("")}</tr></thead><tbody>${
+    xs.map((x) => `<tr><td>${x}</td>${series.map((s) => { const p = s.pts.find((q) => q.x === x); return `<td class="num">${p ? p.y.toFixed(o.digits) : "-"}</td>`; }).join("")}</tr>`).join("")}</tbody></table>`;
+}
+render();
+</script>
+</body>
+</html>

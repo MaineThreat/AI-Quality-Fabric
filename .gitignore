@@ -1,0 +1,15 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+junit*.xml
+.env
+data/
+artifacts/
+reports/kpis.json
+reports/evidence/
+e2e/node_modules/
+e2e/package-lock.json
+e2e/e2e-junit.xml

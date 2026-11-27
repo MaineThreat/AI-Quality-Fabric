@@ -1,0 +1,236 @@
+"""Governed model-serving API.
+
+Controls enforced on every request:
+  * authentication by API key -> (actor, role); authorisation from ``[access]`` in policies.toml
+  * input contract per scenario (pydantic, ranges from the scenario registry); rejections are audited
+  * risk-tiered routing: high-risk scores open a human approval request instead of acting
+  * segregation of duties on approvals, mandatory rationale
+  * every action is written to the hash-chained audit ledger
+"""
+
+
+import json
+import os
+import time
+from collections import Counter
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+import pandas as pd
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from pydantic import BaseModel, ConfigDict, Field, create_model
+
+from aiqf import ml
+from aiqf.governance.evidence import build_evidence_pack
+from aiqf.governance.ledger import GovernanceError, Ledger
+from aiqf.scenarios import ROOT, SCENARIOS, Scenario, policies, scenario_policy
+
+STATIC = Path(__file__).parent / "static"
+
+DEMO_KEYS = {  # override with AIQF_API_KEYS='{"key": ["actor", "role"], ...}' - never commit real keys
+    "demo-analyst": ["analyst.jones", "analyst"],
+    "demo-service": ["scoring-service", "service"],
+    "demo-reviewer": ["dr.ortiz", "reviewer"],
+    "demo-reviewer-2": ["sqe.patel", "reviewer"],
+    "demo-auditor": ["auditor.kim", "auditor"],
+}
+
+
+class Principal(BaseModel):
+    actor: str
+    role: str
+
+
+def record_model(sc: Scenario) -> type[BaseModel]:
+    fields = {}
+    for f in sc.features:
+        typ = int if f.kind == "binary" else float
+        fields[f.name] = (typ, Field(..., ge=f.lo, le=f.hi))
+    fields[sc.category] = (Literal[sc.categories], ...)  # type: ignore[valid-type]
+    fields["entity_id"] = (str, Field(..., min_length=1, max_length=64))
+    return create_model(f"{sc.key.title()}Record", __config__=ConfigDict(extra="forbid"), **fields)
+
+
+class Decision(BaseModel):
+    decision: Literal["approved", "rejected"]
+    rationale: str = Field(..., min_length=10, max_length=2000)
+
+
+def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
+               reports_dir: Path | None = None) -> FastAPI:
+    model_dir = Path(model_dir or os.getenv("AIQF_MODEL_DIR", ROOT / "artifacts" / "models"))
+    reports_dir = Path(reports_dir or os.getenv("AIQF_REPORTS_DIR", ROOT / "reports"))
+    ledger_path = ledger_path or os.getenv("AIQF_LEDGER", str(ROOT / "artifacts" / "api_ledger.db"))
+    keys = json.loads(os.getenv("AIQF_API_KEYS", "null")) or DEMO_KEYS
+    access = policies()["access"]
+    metrics: Counter = Counter()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.ledger = Ledger(ledger_path)
+        app.state.models = {k: b for k in SCENARIOS if (b := ml.load(model_dir, k)) is not None}
+        yield
+
+    app = FastAPI(title="AI Quality Fabric - Governed Model API", version="0.1.0", lifespan=lifespan,
+                  description="Risk-tiered scoring with input contracts, human approval and audit evidence.")
+
+    def principal(x_api_key: str = Header(default="")) -> Principal:
+        if x_api_key not in keys:
+            metrics["auth_failures"] += 1
+            raise HTTPException(401, "missing or invalid X-API-Key")
+        actor, role = keys[x_api_key]
+        return Principal(actor=actor, role=role)
+
+    def require(action: str):
+        def dep(p: Principal = Depends(principal)) -> Principal:
+            if action not in access.get(p.role, []):
+                metrics["authz_denials"] += 1
+                raise HTTPException(403, f"role '{p.role}' is not permitted to '{action}'")
+            return p
+        return dep
+
+    @app.exception_handler(RequestValidationError)
+    async def contract_violation(request: Request, exc: RequestValidationError):
+        scenario = request.url.path.split("/")[2] if request.url.path.startswith("/v1/") else None
+        metrics["input_rejected"] += 1
+        errors = [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()][:20]
+        request.app.state.ledger.record(request.headers.get("x-api-key", "anonymous")[:4] + "***", "unknown",
+                                        "input.rejected", scenario if scenario in SCENARIOS else None,
+                                        None, {"errors": errors})
+        return JSONResponse(status_code=422, content={"detail": errors, "control": "input_contract"})
+
+    @app.middleware("http")
+    async def count(request: Request, call_next):
+        t0 = time.perf_counter()
+        resp = await call_next(request)
+        metrics[f"http_{resp.status_code}"] += 1
+        metrics["latency_ms_total"] += (time.perf_counter() - t0) * 1000
+        return resp
+
+    # ------------------------------------------------------------------ platform
+    @app.get("/health")
+    def health():
+        return {"status": "ok"}
+
+    @app.get("/ready")
+    def ready(request: Request):
+        loaded = sorted(request.app.state.models)
+        if len(loaded) < len(SCENARIOS):
+            raise HTTPException(503, {"loaded": loaded, "hint": "run `aiqf build` to train and gate models"})
+        return {"status": "ready", "models": loaded}
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    def prom():
+        return "".join(f"aiqf_{k} {v:.3f}\n" if isinstance(v, float) else f"aiqf_{k} {v}\n"
+                       for k, v in sorted(metrics.items()))
+
+    @app.get("/v1/scenarios")
+    def scenarios(request: Request):
+        return [{"key": s.key, "title": s.title, "use_case": s.use_case, **scenario_policy(s.key),
+                 "model_version": (request.app.state.models.get(s.key) or {}).get("card", {}).get("model_version")}
+                for s in SCENARIOS.values()]
+
+    # ------------------------------------------------------------------ scoring (one route per scenario)
+    def add_scoring_routes(sc: Scenario):
+        Rec = record_model(sc)
+        Batch = create_model(f"{sc.key.title()}Batch", records=(list[Rec], Field(..., min_length=1, max_length=100)))
+
+        @app.post(f"/v1/{sc.key}/predict", tags=[sc.key], summary=f"Score {sc.title} records")
+        def predict(body: Batch, request: Request, p: Principal = Depends(require("predict"))):  # type: ignore
+            bundle = request.app.state.models.get(sc.key)
+            if bundle is None:
+                raise HTTPException(503, f"no released model for {sc.key}")
+            card = bundle["card"]
+            if not card["release_gate"]["passed"]:
+                raise HTTPException(503, "model failed its release gate and may not serve")
+            led: Ledger = request.app.state.ledger
+            rows = [r.model_dump() for r in body.records]
+            frame = pd.DataFrame(rows)
+            frame[sc.id_col] = frame["entity_id"]
+            for col in (sc.unit_col, sc.date_col, sc.target):
+                frame[col] = None
+            scores = bundle["model"].predict_proba(frame[sc.columns])[:, 1]
+            out = []
+            for row, s in zip(rows, scores, strict=True):
+                s = round(float(s), 4)
+                if s < card["review_threshold"]:
+                    decision, rid = "auto_clear", None
+                elif card["risk_tier"] == "high":
+                    decision = "pending_human_review"
+                    rid = led.request_approval(sc.key, row["entity_id"], card["model_version"], s, p.actor)
+                else:
+                    decision, rid = "flag_for_inspection", None
+                led.record(p.actor, p.role, "prediction.made", sc.key, row["entity_id"],
+                           {"score": s, "decision": decision, "model_version": card["model_version"],
+                            "approval_request": rid})
+                metrics[f"predictions_{sc.key}"] += 1
+                out.append({"entity_id": row["entity_id"], "score": s, "decision": decision,
+                            "approval_request_id": rid})
+            return {"model_version": card["model_version"], "risk_tier": card["risk_tier"],
+                    "review_threshold": card["review_threshold"], "results": out}
+
+        @app.get(f"/v1/{sc.key}/model-card", tags=[sc.key])
+        def model_card(request: Request, _: Principal = Depends(require("read"))):
+            bundle = request.app.state.models.get(sc.key)
+            if bundle is None:
+                raise HTTPException(404, "no model")
+            return bundle["card"]
+
+    for sc in SCENARIOS.values():
+        add_scoring_routes(sc)
+
+    # ------------------------------------------------------------------ human oversight
+    @app.get("/v1/approvals", tags=["governance"])
+    def list_approvals(request: Request, status: str | None = "pending", scenario: str | None = None,
+                       _: Principal = Depends(require("read"))):
+        return request.app.state.ledger.approvals(status=status or None, scenario=scenario)
+
+    @app.post("/v1/approvals/{request_id}/decision", tags=["governance"])
+    def decide(request_id: str, body: Decision, request: Request, p: Principal = Depends(require("approve"))):
+        try:
+            return request.app.state.ledger.decide(request_id, p.actor, body.decision, body.rationale)
+        except KeyError:
+            raise HTTPException(404, "unknown approval request") from None
+        except GovernanceError as e:
+            metrics["governance_violations"] += 1
+            request.app.state.ledger.record(p.actor, p.role, "governance.violation", None, request_id,
+                                            {"reason": str(e)})
+            raise HTTPException(409, str(e)) from None
+
+    # ------------------------------------------------------------------ audit & evidence
+    @app.get("/v1/audit/verify", tags=["audit"])
+    def verify(request: Request, _: Principal = Depends(require("audit"))):
+        return request.app.state.ledger.verify()
+
+    @app.get("/v1/audit/events", tags=["audit"])
+    def events(request: Request, scenario: str | None = None, limit: int = 100,
+               _: Principal = Depends(require("audit"))):
+        return json.loads(request.app.state.ledger.events(scenario, min(limit, 1000)).to_json(orient="records"))
+
+    @app.get("/v1/evidence/{scenario}", tags=["audit"])
+    def evidence(scenario: str, request: Request, _: Principal = Depends(require("audit"))):
+        if scenario not in SCENARIOS:
+            raise HTTPException(404, "unknown scenario")
+        q = reports_dir.parent / "data" / "lake" / "quality_results"
+        quality = pd.read_parquet(q) if q.exists() else None
+        return build_evidence_pack(scenario, request.app.state.ledger, model_dir, quality)
+
+    # ------------------------------------------------------------------ UIs
+    @app.get("/review", response_class=HTMLResponse, include_in_schema=False)
+    def review_console():
+        return (STATIC / "review.html").read_text()
+
+    @app.get("/dashboard", include_in_schema=False)
+    def dashboard():
+        path = reports_dir / "executive_dashboard.html"
+        if not path.exists():
+            raise HTTPException(404, "dashboard not built - run `aiqf build`")
+        return FileResponse(path)
+
+    return app
+
+
+app = create_app()

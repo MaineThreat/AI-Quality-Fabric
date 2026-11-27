@@ -1,0 +1,42 @@
+"""Infrastructure-as-code drift checks: generated DDL and Trino config must match the code."""
+
+import json
+from pathlib import Path
+
+from aiqf import infra
+from aiqf.scenarios import SCENARIOS
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_postgres_ddl_is_up_to_date():
+    assert infra.PG_INIT.read_text() == infra.render_pg(), "run `aiqf render-sql` and commit"
+
+
+def test_lake_ddl_matches_parquet_schemas(platform):
+    assert infra.LAKE_DDL.read_text() == infra.render_lake(platform["data"]), "run `aiqf render-sql` and commit"
+
+
+def test_access_rules_cover_every_scenario_table_and_mask_identifiers():
+    rules = json.loads((ROOT / "infra/trino/etc/rules.json").read_text())
+    exec_rules = [r for r in rules["tables"] if "exec_analyst" in r.get("user", "")]
+    covered = " ".join(r.get("table", "") for r in exec_rules)
+    for sc in SCENARIOS.values():
+        assert sc.table in covered, f"no executive access rule for {sc.table}"
+    masked = {c["name"] for r in exec_rules for c in r.get("columns", []) if "mask" in c}
+    assert {"encounter_id", "txn_id"} <= masked
+    assert rules["catalogs"][-1] == {"allow": "none"}, "access control must default-deny"
+
+
+def test_resource_group_selectors_end_with_catch_all():
+    rg = json.loads((ROOT / "infra/trino/etc/resource-groups.json").read_text())
+    assert rg["selectors"][-1] == {"group": "global.adhoc"}
+    groups = {g["name"] for g in rg["rootGroups"][0]["subGroups"]}
+    assert {"pipelines", "dashboards", "ml", "adhoc"} == groups
+
+
+def test_no_secrets_in_catalog_files():
+    for f in (ROOT / "infra/trino/etc/catalog").glob("*.properties"):
+        for line in f.read_text().splitlines():
+            if any(k in line for k in ("password=", "secret-key=", "access-key=")):
+                assert "${ENV:" in line, f"{f.name}: credentials must come from the environment"
