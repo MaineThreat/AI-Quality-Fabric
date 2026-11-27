@@ -107,6 +107,28 @@ Likelihood (L) and impact (I) are scored 1–5. Inherent rating = L × I before 
 4. Each step appends a hash-chained audit event: `prediction.made`, `approval.requested`, `approval.approved` or `approval.rejected`, and `governance.violation`.
 5. **Overrides are measured.** Reviewer rejections of model recommendations appear on the executive dashboard. A rising override rate is an early signal of model or data problems.
 
+## 6a. Resolution governance: from finding to closure
+
+Detection without a route to resolution is not a control. Every finding opens an issue in the register (`src/aiqf/resolution.py`). The engine *determines*:
+
+1. the **pathway** (8D/CAPA, clinical RCA, merchant review, SR 11-7 model review, data change reconciliation, data integrity remediation, ingestion incident);
+2. the **severity**, from evidence × risk tier;
+3. the **closure authority**: Executive Risk Committee for critical issues in high-risk scenarios;
+4. **containment and corrective-action SLAs**;
+5. a **recommended option** for each decision point, with its rationale;
+6. any **dependencies** on other issues.
+
+The pathways themselves are policy-as-code (`config/pathways.toml`). Their flowcharts are [generated from that file](decision-pathways.md), so the documentation cannot drift from what the engine enforces.
+
+| Control | Implementation | Evidence |
+|---|---|---|
+| Decision rights by stage | Stage decisions need `resolve`; critical closure needs `signoff` | `test_decision_controls_and_full_lifecycle`, `test_issue_decisions_enforce_authority_through_the_api` |
+| Segregation of duties at closure | Sign-off actor ≠ preceding decision-maker | same tests (`segregation`) |
+| Escalation | A `not_confirmed` / `unclear` outcome raises severity to critical and the authority to executive level | `test_escalation_raises_severity_and_authority` |
+| Recommendation accountability | Each decision records whether it followed the recommendation; adoption rate is reported to executives | `followed_recommendation`, dashboard tile |
+| Time-bound resolution | Containment and correction SLAs; overdue decisions re-forecast and flagged | `test_roadmap_schedule_overdue_and_dependencies` |
+| Traceability | `issue.opened`, `issue.decision`, `issue.escalated` events in the hash chain; issues in every evidence pack | `reports/evidence/*.json` → `issue_resolution` |
+
 ## 7. Known gaps and remediation plan
 
 | ID | Gap | Plan |
@@ -116,6 +138,7 @@ Likelihood (L) and impact (I) are scored 1–5. Inherent rating = L × I before 
 | G3 | A DB superuser could rebuild the whole hash chain | Periodically anchor the head hash externally (WORM object lock or signed timestamp) |
 | G4 | Monitoring is batch (weekly windows) | Stream predictions to Kafka; Trino Kafka connector for near-real-time windows |
 | G5 | Model explainability is global (coefficients) | Add per-decision reason codes (top contributing features) to each approval request |
+| G7 | Pathway SLAs and durations are illustrative defaults | Calibrate against historical CAPA, incident and model-change cycle times |
 | G6 | MinIO image could not be pulled in the build sandbox; compose was verified end to end against SeaweedFS (S3-compatible) | Run `trino-integration` against MinIO in a networked CI runner |
 
 ## 8. Evidence index
@@ -127,4 +150,5 @@ Likelihood (L) and impact (I) are scored 1–5. Inherent rating = L × I before 
 | Audit chain verification | `GET /v1/audit/verify` | API |
 | Data-quality results history | `lake.quality.quality_results` | pipeline, Airflow |
 | Test results history | `lake.quality.test_results` | CI JUnit → `aiqf ingest-junit` |
+| Issue register, decisions, roadmap | `/v1/issues`, `/v1/roadmap`, `reports/executive_brief.md`, `lake.quality.resolution_roadmap` | resolution engine |
 | Trino query history and resource groups | `system.runtime.queries`, `aiqf monitor-trino` | Trino |

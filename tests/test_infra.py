@@ -17,6 +17,12 @@ def test_lake_ddl_matches_parquet_schemas(platform):
     assert infra.LAKE_DDL.read_text() == infra.render_lake(platform["data"]), "run `aiqf render-sql` and commit"
 
 
+def test_pathway_documentation_is_generated_from_policy():
+    from aiqf.resolution import pathways_markdown
+
+    assert infra.PATHWAYS_DOC.read_text() == pathways_markdown(), "run `aiqf render-sql` and commit"
+
+
 def test_access_rules_cover_every_scenario_table_and_mask_identifiers():
     rules = json.loads((ROOT / "infra/trino/etc/rules.json").read_text())
     exec_rules = [r for r in rules["tables"] if "exec_analyst" in r.get("user", "")]

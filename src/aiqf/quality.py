@@ -68,6 +68,17 @@ LEFT JOIN (SELECT DISTINCT {sc.id_col} FROM pg.ops.{sc.table}) r ON p.entity_id 
 WHERE p.scenario = '{sc.key}'"""
 
 
+def orphan_sample_sql(sc: Scenario, limit: int = 20) -> str:
+    """FEDERATED: the orphaned prediction IDs themselves, as evidence for the resolution pathway."""
+    return f"""
+SELECT p.entity_id, p.prediction_id, p.model_version
+FROM lake.quality.model_predictions p
+WHERE p.scenario = '{sc.key}'
+  AND NOT EXISTS (SELECT 1 FROM pg.ops.{sc.table} r WHERE r.{sc.id_col} = p.entity_id)
+ORDER BY p.entity_id
+LIMIT {limit}"""
+
+
 def volume_anomaly_sql(sc: Scenario, z: float) -> str:
     """Daily ingestion volume vs. trailing 28-day mean/stddev (window functions)."""
     return f"""
@@ -196,6 +207,7 @@ def run_checks(backend: Backend, run_id: str, scenarios: list[str] | None = None
             p = backend.query(orphan_predictions_sql(sc)).iloc[0]
             add(sc, "consistency", "prediction_entity_exists [federated pg x lake]", p["total_rows"],
                 p["orphan_rows"] or 0, dq["max_orphan_rate"])
+            d["orphan_predictions"] = backend.query(orphan_sample_sql(sc)) if (p["orphan_rows"] or 0) else pd.DataFrame()
             d["model_alerts"] = backend.query(model_deterioration_sql(sc, gate["min_auc"], gate["max_feature_psi"]))
             add(sc, "model", "monitoring_windows_within_gate", 1, int(len(d["model_alerts"]) > 0), 0.0,
                 f"{len(d['model_alerts'])} window(s) breached")

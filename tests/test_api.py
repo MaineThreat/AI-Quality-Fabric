@@ -94,3 +94,43 @@ def test_evidence_and_model_card(client):
     ev = client.get("/v1/evidence/finance", headers=H["k-audit"]).json()
     assert ev["scenario"]["source_table"] == "pg.ops.fin_transactions"
     assert "aiqf_http_200" in client.get("/metrics").text
+
+
+# ------------------------------------------------------------------ resolution pathways
+@pytest.fixture
+def rclient(platform, tmp_path, monkeypatch):
+    import shutil
+
+    keys = KEYS | {"k-owner": ["sqe.novak", "risk_owner"], "k-owner2": ["dq.lead", "risk_owner"],
+                   "k-exec": ["cro.adams", "executive"]}
+    monkeypatch.setenv("AIQF_API_KEYS", json.dumps(keys))
+    db = tmp_path / "gov.db"
+    shutil.copy(platform["ledger"], db)
+    with TestClient(create_app(platform["models"], str(db), platform["reports"])) as c:
+        yield c
+
+
+def test_issue_register_and_roadmap_endpoints(rclient):
+    issues = rclient.get("/v1/issues", headers={"X-API-Key": "k-analyst"}).json()
+    assert len(issues) == 12 and issues[0]["severity"] == "critical"
+    one = rclient.get(f"/v1/issues/{issues[0]['issue_id']}", headers={"X-API-Key": "k-audit"}).json()
+    assert one["pathway_stages"] and one["roadmap"]["items"]
+    rm = rclient.get("/v1/roadmap", headers={"X-API-Key": "k-analyst"}).json()
+    assert rm["summary"]["active"] == 12
+    assert rclient.get("/v1/roadmap/brief", headers={"X-API-Key": "k-analyst"}).text.startswith("# Executive brief")
+
+
+def test_issue_decisions_enforce_authority_through_the_api(rclient):
+    issues = rclient.get("/v1/issues?scenario=finance", headers={"X-API-Key": "k-analyst"}).json()
+    integ = next(i for i in issues if i["finding_type"] == "data_integrity")  # critical, at 'control' stage after seeding
+    iid, h = integ["issue_id"], lambda k: {"X-API-Key": k}
+    body = {"option": "done", "rationale": "Tombstone propagation deployed and tested."}
+    assert rclient.post(f"/v1/issues/{iid}/decisions", json=body, headers=h("k-analyst")).status_code == 403
+    r = rclient.post(f"/v1/issues/{iid}/decisions", json=body, headers=h("k-owner"))
+    assert r.status_code == 200 and r.json()["stage_key"] == "signoff"
+    close = {"option": "close", "rationale": "Evidence pack reviewed; control effective."}
+    assert rclient.post(f"/v1/issues/{iid}/decisions", json=close, headers=h("k-owner2")).status_code == 403
+    assert rclient.post(f"/v1/issues/{iid}/decisions", json={**close, "option": "nope"},
+                        headers=h("k-exec")).status_code == 409
+    done = rclient.post(f"/v1/issues/{iid}/decisions", json=close, headers=h("k-exec"))
+    assert done.status_code == 200 and done.json()["status"] == "resolved"

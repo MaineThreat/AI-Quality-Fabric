@@ -69,3 +69,23 @@ CREATE TABLE IF NOT EXISTS lake.quality.audit_events (
   event_hash VARCHAR
 )
 WITH (external_location = 's3://lake/audit_events/', format = 'PARQUET');
+
+CREATE TABLE IF NOT EXISTS lake.quality.resolution_roadmap (
+  as_of DATE,
+  issue_id VARCHAR,
+  subject VARCHAR,
+  scenario VARCHAR,
+  severity VARCHAR,
+  pathway VARCHAR,
+  authority VARCHAR,
+  schedule VARCHAR,
+  correct_due DATE,
+  stage VARCHAR,
+  stage_name VARCHAR,
+  phase VARCHAR,
+  owner VARCHAR,
+  state VARCHAR,
+  start_date DATE,
+  end_date DATE
+)
+WITH (external_location = 's3://lake/resolution_roadmap/', format = 'PARQUET');

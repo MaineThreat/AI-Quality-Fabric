@@ -4,13 +4,13 @@ CLI call exactly the same code."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from aiqf import datagen, ml, quality, reporting
+from aiqf import datagen, ml, quality, reporting, resolution
 from aiqf.backend import Backend, LocalBackend
 from aiqf.governance.evidence import write_evidence
 from aiqf.governance.ledger import Ledger
@@ -76,6 +76,39 @@ def seed_oversight(data_dir: Path, ledger: Ledger, per_scenario: int = 12, seed:
                 ledger.decide(rid, REVIEWERS[key][i % 2], decision, why)
 
 
+def seed_resolution(registry: resolution.Registry, dq: pd.DataFrame, details: dict, cards: dict) -> None:
+    """Open issues for every finding, backdated 12 days, and replay a realistic decision history:
+    some issues progressed along their pathway, one closed, one where the owner overrode the
+    recommendation, and the rest still awaiting containment (so SLA breaches show up)."""
+    now = datetime.now(UTC)
+    findings = resolution.extract_findings(dq, details, cards)
+    issues = {i["fingerprint"]: i for i in registry.intake(findings, at=now - timedelta(days=12))}
+    full = ["read", "resolve", "signoff"]
+
+    def step(fp: str, actor: str, role: str, option: str, why: str, days_ago: int) -> None:
+        if fp in issues:
+            registry.decide(issues[fp]["issue_id"], actor, role, full, option, why, at=now - timedelta(days=days_ago))
+
+    def fp_of(scenario: str, ftype: str) -> str:
+        return next((f.fingerprint for f in findings if f.scenario == scenario and f.finding_type == ftype), "")
+
+    sup = fp_of("manufacturing", "recurring_defect")
+    step(sup, "sqe.novak", "risk_owner", "full_containment", "Quarantined 14 open lots; 100% inspection started.", 10)
+    step(sup, "sqe.novak", "risk_owner", "confirmed", "Supplier 8D D4: worn fixture on line 3 confirmed by gauge R&R.", 3)
+    step("healthcare:model_deterioration:healthcare-model", "model.owner.hc", "risk_owner", "route_all_to_review",
+         "Auto-clear suspended; all discharges routed to clinician review.", 11)
+    fac = fp_of("healthcare", "recurring_defect")
+    step(fac, "quality.lead.fac7", "risk_owner", "tightened",
+         "Full call-back not staffable this month; tightened threshold agreed with CNO.", 9)
+    integ = fp_of("finance", "data_integrity")
+    step(integ, "data.owner.fin", "risk_owner", "block", "Downstream fraud MI blocked for affected records.", 11)
+    step(integ, "data.owner.fin", "risk_owner", "purged_legitimately", "Retention log confirms GDPR erasure on 3 IDs.", 8)
+    ing = fp_of("finance", "ingestion_anomaly")
+    step(ing, "platform.eng", "risk_owner", "replay", "Batch 120 replayed by scheduler.", 10)
+    step(ing, "platform.eng", "risk_owner", "done", "Deduplicated; load key enforced.", 6)
+    step(ing, "data.owner.fin", "risk_owner", "close", "Verified counts reconcile.", 5)
+
+
 def export_audit(ledger: Ledger, data_dir: Path) -> None:
     ev = ledger.events(limit=100_000)
     ev["event_time"] = pd.to_datetime(ev["event_time"]).dt.tz_localize(None)
@@ -95,11 +128,17 @@ def build_all(data_dir: Path, model_dir: Path, reports_dir: Path, ledger_path: P
     backend = LocalBackend(data_dir)
     dq, details = step_quality(backend, data_dir, ledger)
     seed_oversight(data_dir, ledger)
+    registry = resolution.Registry(ledger)
+    seed_resolution(registry, dq, details, cards)
+    roadmap = resolution.build_roadmap(registry)
+    datagen.write_parquet(resolution.roadmap_frame(roadmap), data_dir / "lake" / "resolution_roadmap")
+    resolution.write_outputs(roadmap, reports_dir)
     export_audit(ledger, data_dir)
     backend.refresh()
     write_evidence(reports_dir / "evidence", ledger, model_dir, dq)
-    kpis = reporting.compute_kpis(backend, ledger, cards, details)
+    kpis = reporting.compute_kpis(backend, ledger, cards, details, roadmap)
     (reports_dir / "kpis.json").write_text(json.dumps(kpis, indent=2, default=str))
     reporting.write_dashboard(kpis, reports_dir / "executive_dashboard.html")
     return {"gates": {k: c["release_gate"]["passed"] for k, c in cards.items()},
-            "dq_failed": int((dq.status == "fail").sum()), "dq_checks": len(dq), "audit": ledger.verify()}
+            "dq_failed": int((dq.status == "fail").sum()), "dq_checks": len(dq),
+            "resolution": roadmap["summary"], "audit": ledger.verify()}

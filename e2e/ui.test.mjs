@@ -74,6 +74,35 @@ test("executive dashboard renders KPIs, charts and risks without errors", async 
   await page.locator("#ch-auc svg").hover();
   await page.waitForFunction(() => getComputedStyle(document.querySelector("#ch-auc .tip")).opacity === "1");
   assert.match(await page.locator("#ch-auc .tip").innerText(), /Week of/);
+  assert.equal(await page.locator("#res-tiles .tile").count(), 5);
+  assert.ok(await page.locator("#ch-gantt svg rect").count() > 20, "roadmap gantt has stage bars");
+  assert.ok(await page.locator("#pathways .pathway").count() >= 5, "decision pathways listed");
+  assert.match(await page.locator("#horizon").innerText(), /0-30 days/);
   assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test("risk owner records a pathway decision; the issue advances to its next stage", async () => {
+  // Any active issue whose current stage a risk owner may decide (closure sign-offs need other authority).
+  const issue = (await api("/v1/issues?status=active", "demo-analyst")).json
+    .find((i) => i.current_stage.owner !== "@authority");
+  assert.ok(issue, "an issue awaiting a risk-owner decision exists");
+  const rec = (issue.determination.recommendations[issue.current_stage.key] || {}).option;
+
+  const page = await browser.newPage();
+  await page.goto(BASE + "/review");
+  await page.getByLabel("API key").fill("demo-risk-owner");
+  await page.getByRole("button", { name: "Load open issues" }).click();
+  const card = page.locator(`[data-issue="${issue.issue_id}"]`);
+  await card.waitFor();
+  assert.equal(await card.locator(".rec").count(), rec ? 1 : 0, "the recommended option is marked when there is one");
+  if (!rec) await card.getByRole("radio").first().check();
+  await card.getByRole("textbox").fill("Decision agreed with the accountable owner.");
+  await card.getByRole("button", { name: "Record decision" }).click();
+  await page.getByText(`${issue.issue_id}: recorded`).waitFor();
+  const after = (await api(`/v1/issues/${issue.issue_id}`, "demo-auditor")).json;
+  assert.equal(after.decisions.length, issue.decisions.length + 1);
+  assert.equal(after.decisions.at(-1).actor, "sqe.novak");
+  if (rec) assert.equal(after.decisions.at(-1).followed_recommendation, 1);
   await page.close();
 });

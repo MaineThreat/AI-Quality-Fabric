@@ -27,7 +27,7 @@
     { "user": "(exec_analyst|superset)", "catalog": "pg", "schema": "ops", "table": "fin_transactions", "privileges": ["SELECT"],
       "columns": [ { "name": "txn_id", "mask": "CAST('TXN-' || substr(to_hex(sha256(to_utf8(txn_id))), 1, 10) AS VARCHAR(32))" } ] },
     { "user": "(exec_analyst|superset)", "catalog": "pg", "schema": "ops", "table": "(mfg_supplier_lots|org_units)", "privileges": ["SELECT"] },
-    { "user": "(exec_analyst|superset)", "catalog": "lake", "schema": "quality", "table": "(quality_results|model_evaluations|model_predictions|test_results)", "privileges": ["SELECT"] },
+    { "user": "(exec_analyst|superset)", "catalog": "lake", "schema": "quality", "table": "(quality_results|model_evaluations|model_predictions|test_results|resolution_roadmap)", "privileges": ["SELECT"] },
     { "user": "(exec_analyst|superset)", "catalog": "lake", "schema": "quality", "table": "audit_events", "privileges": [] }
   ],
   "system_information": [ { "user": "platform_admin", "allow": ["read", "write"] } ],

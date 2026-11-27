@@ -23,7 +23,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from aiqf import ml
+from aiqf import ml, resolution
 from aiqf.governance.evidence import build_evidence_pack
 from aiqf.governance.ledger import GovernanceError, Ledger
 from aiqf.scenarios import ROOT, SCENARIOS, Scenario, policies, scenario_policy
@@ -36,6 +36,9 @@ DEMO_KEYS = {  # override with AIQF_API_KEYS='{"key": ["actor", "role"], ...}' -
     "demo-reviewer": ["dr.ortiz", "reviewer"],
     "demo-reviewer-2": ["sqe.patel", "reviewer"],
     "demo-auditor": ["auditor.kim", "auditor"],
+    "demo-risk-owner": ["sqe.novak", "risk_owner"],
+    "demo-risk-owner-2": ["model.validation.lee", "risk_owner"],
+    "demo-executive": ["cro.adams", "executive"],
 }
 
 
@@ -54,6 +57,11 @@ def record_model(sc: Scenario) -> type[BaseModel]:
     return create_model(f"{sc.key.title()}Record", __config__=ConfigDict(extra="forbid"), **fields)
 
 
+class IssueDecision(BaseModel):
+    option: str = Field(..., min_length=1, max_length=64)
+    rationale: str = Field(..., min_length=10, max_length=2000)
+
+
 class Decision(BaseModel):
     decision: Literal["approved", "rejected"]
     rationale: str = Field(..., min_length=10, max_length=2000)
@@ -63,7 +71,8 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
                reports_dir: Path | None = None) -> FastAPI:
     model_dir = Path(model_dir or os.getenv("AIQF_MODEL_DIR", ROOT / "artifacts" / "models"))
     reports_dir = Path(reports_dir or os.getenv("AIQF_REPORTS_DIR", ROOT / "reports"))
-    ledger_path = ledger_path or os.getenv("AIQF_LEDGER", str(ROOT / "artifacts" / "api_ledger.db"))
+    # Shared with the pipeline so the API serves the same approval queue and issue register.
+    ledger_path = ledger_path or os.getenv("AIQF_LEDGER", str(ROOT / "artifacts" / "governance.db"))
     keys = json.loads(os.getenv("AIQF_API_KEYS", "null")) or DEMO_KEYS
     access = policies()["access"]
     metrics: Counter = Counter()
@@ -71,6 +80,7 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.ledger = Ledger(ledger_path)
+        app.state.registry = resolution.Registry(app.state.ledger)
         app.state.models = {k: b for k in SCENARIOS if (b := ml.load(model_dir, k)) is not None}
         yield
 
@@ -199,6 +209,48 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
             request.app.state.ledger.record(p.actor, p.role, "governance.violation", None, request_id,
                                             {"reason": str(e)})
             raise HTTPException(409, str(e)) from None
+
+    # ------------------------------------------------------------------ resolution pathways & roadmap
+    @app.get("/v1/issues", tags=["resolution"])
+    def list_issues(request: Request, status: str | None = "active", scenario: str | None = None,
+                    _: Principal = Depends(require("read"))):
+        reg: resolution.Registry = request.app.state.registry
+        return json.loads(json.dumps(reg.issues(status=status or None, scenario=scenario), default=str))
+
+    @app.get("/v1/issues/{issue_id}", tags=["resolution"])
+    def get_issue(issue_id: str, request: Request, _: Principal = Depends(require("read"))):
+        reg: resolution.Registry = request.app.state.registry
+        try:
+            iss = reg.issue(issue_id)
+        except KeyError:
+            raise HTTPException(404, "unknown issue") from None
+        iss["pathway_stages"] = resolution.pathway(iss["pathway"])["stages"]
+        iss["roadmap"] = resolution.issue_roadmap(iss, resolution.datetime.now(resolution.UTC).date())
+        return json.loads(json.dumps(iss, default=str))
+
+    @app.post("/v1/issues/{issue_id}/decisions", tags=["resolution"])
+    def decide_issue(issue_id: str, body: IssueDecision, request: Request, p: Principal = Depends(principal)):
+        reg: resolution.Registry = request.app.state.registry
+        try:
+            iss = reg.decide(issue_id, p.actor, p.role, access.get(p.role, []), body.option, body.rationale)
+        except KeyError:
+            raise HTTPException(404, "unknown issue") from None
+        except PermissionError as e:
+            metrics["authz_denials"] += 1
+            raise HTTPException(403, str(e)) from None
+        except GovernanceError as e:
+            metrics["governance_violations"] += 1
+            request.app.state.ledger.record(p.actor, p.role, "governance.violation", None, issue_id, {"reason": str(e)})
+            raise HTTPException(409, str(e)) from None
+        return json.loads(json.dumps(iss, default=str))
+
+    @app.get("/v1/roadmap", tags=["resolution"])
+    def roadmap(request: Request, _: Principal = Depends(require("read"))):
+        return json.loads(json.dumps(resolution.build_roadmap(request.app.state.registry), default=str))
+
+    @app.get("/v1/roadmap/brief", tags=["resolution"], response_class=PlainTextResponse)
+    def brief(request: Request, _: Principal = Depends(require("read"))):
+        return resolution.executive_brief(resolution.build_roadmap(request.app.state.registry))
 
     # ------------------------------------------------------------------ audit & evidence
     @app.get("/v1/audit/verify", tags=["audit"])

@@ -12,6 +12,7 @@
   --s1: #257de0; --s2: #f47230; --s3: #00b894;
   --good: #0aac23; --good-ink: #006c10; --warn: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
   --ref: #8a8a8a;
+  --ph1: #84b9f3; --ph2: #338ced; --ph3: #1b64be; --ph4: #0e3d7e;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -19,6 +20,7 @@
     --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
     --border: rgba(255,255,255,0.10);
     --s1: #338ced; --s2: #e76624; --s3: #00a888; --good-ink: #53c556; --ref: #8f8f8f;
+    --ph1: #1757ac; --ph2: #257de0; --ph3: #6aabf1; --ph4: #b6d5f8;
   }
 }
 :root[data-theme="dark"] {
@@ -26,6 +28,7 @@
   --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
   --border: rgba(255,255,255,0.10);
   --s1: #338ced; --s2: #e76624; --s3: #00a888; --good-ink: #53c556; --ref: #8f8f8f;
+  --ph1: #1757ac; --ph2: #257de0; --ph3: #6aabf1; --ph4: #b6d5f8;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -37,6 +40,7 @@ h2 { font-size: 15px; margin: 0 0 4px; }
 .meta { color: var(--ink-2); font-size: 12px; text-align: right; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
 .grid { display: grid; gap: 16px; }
+.grid > * { min-width: 0; }
 .tiles { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin-bottom: 16px; }
 .tile .label { color: var(--ink-2); font-size: 12px; }
 .tile .value { font-size: 28px; font-weight: 600; margin: 2px 0; }
@@ -77,6 +81,30 @@ details summary { cursor: pointer; }
 .risk .what { font-weight: 500; }
 .risk .why { color: var(--ink-2); grid-column: 2; font-size: 13px; }
 .muted { color: var(--ink-2); }
+.section-title { font-size: 17px; margin: 28px 0 4px; }
+.section-sub { color: var(--ink-2); margin: 0 0 14px; }
+.full { margin-bottom: 16px; }
+.gantt-scroll { overflow-x: auto; }
+.gantt-scroll svg { min-width: 820px; }
+.pathway { padding: 12px 0; border-bottom: 1px solid var(--grid); }
+.pathway:last-child { border-bottom: 0; }
+.pathway .top { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; }
+.pathway .id { font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 12px; }
+.pathway .ttl { font-weight: 600; }
+.chain { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; padding: 0; list-style: none; }
+.chain li { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--ink-2); }
+.chain li.done { background: var(--grid); color: var(--ink); }
+.chain li.done::before { content: "\2713  "; }
+.chain li.current { border-color: var(--s1); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--s1); }
+.next { font-size: 13px; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; }
+.next dt { color: var(--ink-2); }
+.next dd { margin: 0; text-align: left; }
+.ms { display: grid; grid-template-columns: 86px 1fr; gap: 2px 10px; font-size: 13px; padding: 5px 0; border-bottom: 1px solid var(--grid); }
+.ms .d { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.ms .o { grid-column: 2; color: var(--ink-2); font-size: 12px; }
+.hz { font-weight: 600; margin: 12px 0 4px; font-size: 13px; }
+.hz:first-child { margin-top: 0; }
+.chip { display:inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; }
 footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
 </style>
 </head>
@@ -93,6 +121,32 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
   <section class="grid tiles" id="tiles" aria-label="Headline indicators"></section>
   <section class="grid three" id="scenarios" aria-label="Scenario status"></section>
 
+
+  <h2 class="section-title" id="resolution">Resolution: decision pathways &amp; implementation roadmap</h2>
+  <p class="section-sub" id="res-sub">Every finding is assigned a governed pathway to resolution, an accountable decision-maker and a dated plan.</p>
+  <section class="grid tiles" id="res-tiles" aria-label="Resolution indicators"></section>
+  <div class="card full">
+    <h2>Implementation roadmap</h2>
+    <p class="sub">Planned stages per issue, by phase; dashed line is today, diamond is the corrective-action due date</p>
+    <div class="legend" id="lg-gantt"></div>
+    <div class="chart-wrap gantt-scroll" id="ch-gantt"></div>
+    <details><summary>Table view</summary><div class="scroll" id="tb-gantt"></div></details>
+  </div>
+  <section class="grid two">
+    <div class="card">
+      <h2>Decisions required</h2>
+      <p class="sub">Next decision on each pathway, with the platform's recommendation and evidence</p>
+      <div id="pathways"></div>
+    </div>
+    <div class="card">
+      <h2>Milestones by horizon</h2>
+      <p class="sub">What will be delivered in the next 30 / 60 / 90 days</p>
+      <div id="horizon"></div>
+    </div>
+  </section>
+
+  <h2 class="section-title">Model and data quality performance</h2>
+  <p class="section-sub">Weekly monitoring of the models and the controls that feed them</p>
   <section class="grid two">
     <div class="card">
       <h2>Model discrimination by week</h2>
@@ -275,7 +329,108 @@ function lineChart(id, legendId, tableId, series, o) {
   if (tableId) $(tableId).innerHTML = `<table><thead><tr><th>Week</th>${series.map((s) => `<th class="num">${esc(s.name)}</th>`).join("")}</tr></thead><tbody>${
     xs.map((x) => `<tr><td>${x}</td>${series.map((s) => { const p = s.pts.find((q) => q.x === x); return `<td class="num">${p ? p.y.toFixed(o.digits) : "-"}</td>`; }).join("")}</tr>`).join("")}</tbody></table>`;
 }
+
+function renderResolution(R) {
+  if (!R) { for (const id of ["resolution", "res-sub", "res-tiles"]) $(id).hidden = true; return; }
+  const S = R.summary, sev = S.by_severity;
+  const tiles = [
+    ["Active issues", fmt(S.active), `${sev.critical} critical · ${sev.serious} serious · ${sev.watch} watch · ${S.closed} closed`],
+    ["Decisions due within 7 days", fmt(S.decisions_due_7d), `${S.overdue_decisions} already overdue`],
+    ["Uncontained past containment SLA", fmt(S.containment_overdue), "containment is the first, fastest step on every pathway"],
+    ["Forecast to miss corrective-action SLA", fmt(S.at_risk), `${S.exec_signoffs} need executive sign-off to close`],
+    ["Recommendations adopted", S.recommendation_adoption == null ? "-" : Math.round(S.recommendation_adoption * 100) + "%", "share of decisions that followed the platform's recommendation"],
+  ];
+  $("res-tiles").innerHTML = tiles.map(([l, v, n]) => `<div class="card tile"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="note">${esc(n)}</div></div>`).join("");
+  $("res-sub").textContent = `As of ${R.as_of}. Every finding is assigned a governed pathway to resolution, an accountable decision-maker and a dated plan.`;
+
+  const sevLvl = { critical: "critical", serious: "serious", watch: "warn" };
+  const sevLbl = { critical: "Critical", serious: "Serious", watch: "Watch" };
+  const sched = (r) => r.schedule === "at_risk" ? status("critical", `at risk +${r.days_late}d`) : status("good", "on track");
+  const card = (r) => {
+    const nd = r.next_decision;
+    const chain = r.items.map((it) => `<li class="${it.state}" title="${esc(it.owner)}">${esc(it.name)}</li>`).join("");
+    const due = nd ? (nd.overdue_days ? status("critical", `overdue ${nd.overdue_days}d`) : esc(nd.due)) : "";
+    return `<div class="pathway" data-issue="${esc(r.issue_id)}">
+      <div class="top">${status(sevLvl[r.severity], sevLbl[r.severity])}<span class="id">${esc(r.issue_id)} · ${esc(SHORT[r.scenario])}</span><span class="ttl">${esc(r.title)}</span></div>
+      <ol class="chain" aria-label="Pathway: ${esc(r.pathway)}">${chain}</ol>
+      ${nd ? `<dl class="next"><dt>Decision</dt><dd>${esc(nd.question)}</dd><dt>Owner</dt><dd>${esc(nd.owner)} · due ${due}</dd>
+        <dt>Recommended</dt><dd>${esc(nd.recommended || "-")}</dd><dt>Evidence</dt><dd class="muted">${esc(nd.rationale || "")}</dd>
+        <dt>Closure</dt><dd>${esc(r.authority)} · corrective action ${sched(r)}</dd></dl>` : ""}
+    </div>`;
+  };
+  const top = R.issues.slice(0, 5), rest = R.issues.slice(5);
+  $("pathways").innerHTML = top.map(card).join("") + (rest.length
+    ? `<details><summary>${rest.length} more pathway(s)</summary>${rest.map(card).join("")}</details>` : "");
+
+  const labels = R.phases.labels;
+  $("horizon").innerHTML = Object.entries(R.horizon).filter(([, m]) => m.length).map(([h, ms]) => {
+    const byIssue = {}; for (const m of ms) (byIssue[m.issue_id] ||= []).push(m);
+    const rows = ms.slice().sort((a, b) => a.due.localeCompare(b.due)).slice(0, 8)
+      .map((m) => `<div class="ms"><span class="d">${esc(m.due)}</span><span>${esc(m.issue_id)} · ${esc(m.milestone)}</span><span class="o">${esc(labels[m.phase])} · ${esc(m.owner)}</span></div>`).join("");
+    const more = ms.length > 8 ? `<div class="muted" style="font-size:12px;padding-top:4px">+ ${ms.length - 8} more milestones</div>` : "";
+    return `<div class="hz">${esc(h)} <span class="muted">(${ms.length})</span></div>${rows}${more}`;
+  }).join("");
+
+  gantt(R);
+}
+
+function gantt(R) {
+  const PH = { contain: "var(--ph1)", correct: "var(--ph2)", prevent: "var(--ph3)", assure: "var(--ph4)" };
+  const day = (s) => new Date(s + "T00:00:00Z").getTime() / 864e5;
+  const rows = R.issues, rowH = 26, labelW = 300, W = 1180, m = { t: 26, r: 44, b: 10 };
+  const H = m.t + rows.length * rowH + m.b;
+  const all = rows.flatMap((r) => [...r.items.flatMap((i) => [day(i.start), day(i.end)]), day(r.correct_due)]);
+  const lo = Math.min(...all, day(R.as_of)) - 1, hi = Math.max(...all) + 2;
+  const X = (d) => labelW + (d - lo) / (hi - lo) * (W - labelW - m.r);
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Gantt chart of resolution stages per issue");
+  const el = (tag, a, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); if (text != null) e.textContent = text; svg.appendChild(e); return e; };
+  // month gridlines
+  const d0 = new Date(lo * 864e5); const cur = new Date(Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth() + 1, 1));
+  while (cur.getTime() / 864e5 < hi) {
+    const x = X(cur.getTime() / 864e5);
+    el("line", { x1: x, x2: x, y1: m.t - 6, y2: H - m.b, stroke: "var(--grid)" });
+    el("text", { x: x + 4, y: m.t - 10 }, cur.toLocaleString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" }));
+    cur.setUTCMonth(cur.getUTCMonth() + 1);
+  }
+  const wrap = $("ch-gantt");
+  const tip = document.createElement("div"); tip.className = "tip";
+  const show = (ev, html) => { const r = wrap.getBoundingClientRect(); tip.innerHTML = html; tip.style.opacity = 1;
+    tip.style.left = Math.min(ev.clientX - r.left + wrap.scrollLeft + 12, wrap.scrollWidth - 240) + "px"; tip.style.top = (ev.clientY - r.top + 12) + "px"; };
+  const hide = () => { tip.style.opacity = 0; };
+  rows.forEach((r, i) => {
+    const y = m.t + i * rowH;
+    if (i % 2 === 0) el("rect", { x: 0, y, width: W, height: rowH, fill: "var(--page)", opacity: 0.6 });
+    const t = el("text", { x: 4, y: y + 17, fill: "var(--ink)" }, `${r.issue_id} · ${r.title.length > 40 ? r.title.slice(0, 39) + "…" : r.title}`);
+    t.style.fill = "var(--ink)";
+    for (const it of r.items) {
+      const x1 = X(day(it.start)), x2 = Math.max(X(day(it.end)), x1 + 3);
+      const b = el("rect", { x: x1 + 1, y: y + 6, width: Math.max(2, x2 - x1 - 2), height: rowH - 12, rx: 3, fill: PH[it.phase],
+        opacity: it.state === "done" ? 0.45 : 1, stroke: it.state === "current" ? "var(--ink)" : "none", "stroke-width": it.state === "current" ? 1.5 : 0 });
+      b.addEventListener("pointermove", (ev) => show(ev, `<b>${esc(r.issue_id)} · ${esc(it.name)}</b>
+        <div class="row"><span>Phase</span><span>${esc(R.phases.labels[it.phase])}</span></div>
+        <div class="row"><span>Owner</span><span>${esc(it.owner)}</span></div>
+        <div class="row"><span>Dates</span><span>${esc(it.start)} → ${esc(it.end)}</span></div>
+        <div class="row"><span>State</span><span>${esc(it.state)}${it.chosen ? " · " + esc(it.chosen) : ""}</span></div>`));
+      b.addEventListener("pointerleave", hide);
+    }
+    const dx = X(day(r.correct_due)), cy = y + rowH / 2;
+    const dm = el("path", { d: `M${dx},${cy - 6} L${dx + 6},${cy} L${dx},${cy + 6} L${dx - 6},${cy} Z`, fill: r.schedule === "at_risk" ? "var(--critical)" : "var(--surface)", stroke: "var(--ink)", "stroke-width": 1.2 });
+    dm.addEventListener("pointermove", (ev) => show(ev, `<b>${esc(r.issue_id)} · corrective action due</b><div class="row"><span>Due</span><span>${esc(r.correct_due)}</span></div><div class="row"><span>Forecast</span><span>${esc(r.forecast_corrected)}</span></div><div class="row"><span>Status</span><span>${r.schedule === "at_risk" ? "at risk +" + r.days_late + "d" : "on track"}</span></div>`));
+    dm.addEventListener("pointerleave", hide);
+  });
+  const tx = X(day(R.as_of));
+  el("line", { x1: tx, x2: tx, y1: m.t - 6, y2: H - m.b, stroke: "var(--ink)", "stroke-dasharray": "4 3", "stroke-width": 1 });
+  el("text", { x: tx + 4, y: H - 1, fill: "var(--ink)" }, "today");
+  wrap.appendChild(svg); wrap.appendChild(tip);
+  $("lg-gantt").innerHTML = R.phases.order.map((p) => `<span><span class="chip" style="background:${PH[p]}"></span>${esc(R.phases.labels[p])}</span>`).join("")
+    + `<span><span class="chip" style="background:var(--critical);transform:rotate(45deg);width:8px;height:8px"></span>corrective action due (filled = at risk)</span><span>faded = completed · outlined = current</span>`;
+  $("tb-gantt").innerHTML = `<table><thead><tr><th>Issue</th><th>Stage</th><th>Phase</th><th>Owner</th><th>Start</th><th>End</th><th>State</th></tr></thead><tbody>${
+    rows.flatMap((r) => r.items.map((it) => `<tr><td>${esc(r.issue_id)}</td><td>${esc(it.name)}</td><td>${esc(R.phases.labels[it.phase])}</td><td>${esc(it.owner)}</td><td>${esc(it.start)}</td><td>${esc(it.end)}</td><td>${esc(it.state)}</td></tr>`)).join("")}</tbody></table>`;
+}
 render();
+renderResolution(K && K.resolution);
 </script>
 </body>
 </html>

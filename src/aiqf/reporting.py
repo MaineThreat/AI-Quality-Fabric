@@ -61,7 +61,8 @@ def _records(df: pd.DataFrame) -> list[dict]:
     return json.loads(df.to_json(orient="records", date_format="iso"))
 
 
-def compute_kpis(backend: Backend, ledger: Ledger, cards: dict[str, dict], details: dict) -> dict:
+def compute_kpis(backend: Backend, ledger: Ledger, cards: dict[str, dict], details: dict,
+                 roadmap: dict | None = None) -> dict:
     scen = {}
     for key, sc in SCENARIOS.items():
         card = cards[key]
@@ -100,6 +101,7 @@ def compute_kpis(backend: Backend, ledger: Ledger, cards: dict[str, dict], detai
         "ci": _records(backend.query(CI_TREND_SQL)),
         "flaky": _records(backend.query(TEST_HEALTH_SQL)),
         "audit": ledger.verify(),
+        "resolution": json.loads(json.dumps(roadmap, default=str)) if roadmap else None,
     }
 
 

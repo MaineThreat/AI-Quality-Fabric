@@ -24,6 +24,11 @@ button.primary { background:var(--accent); border-color:var(--accent); color:#ff
 textarea { width:100%; min-height:56px; margin:10px 0 8px; }
 .msg { padding:8px 12px; border-radius:6px; margin-bottom:12px; border:1px solid var(--line); }
 .msg.ok { color: var(--good); } .msg.err { color: var(--bad); }
+h2 { font-size: 16px; margin: 28px 0 4px; }
+.opts { display: grid; gap: 4px; margin: 8px 0; }
+.opts label { display: flex; gap: 8px; align-items: baseline; }
+.rec { font-size: 11px; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 0 6px; }
+.why { font-size: 12px; color: var(--ink-2); margin: 4px 0 0; }
 </style>
 </head>
 <body>
@@ -37,6 +42,10 @@ textarea { width:100%; min-height:56px; margin:10px 0 8px; }
   </div>
   <div id="msg" role="status"></div>
   <div id="list"></div>
+  <h2>Issue resolution decisions</h2>
+  <p class="sub">Each issue follows a governed pathway. Record the decision for its current stage; the platform's recommendation is marked. Closure sign-off of critical issues needs executive authority, from someone other than the previous decision-maker.</p>
+  <div class="bar"><button id="load-issues" class="primary">Load open issues</button></div>
+  <div id="issues"></div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -70,6 +79,37 @@ $("list").addEventListener("click", async (ev) => {
   } catch (e) { say(e.message, false); }
 });
 $("load").addEventListener("click", load);
+
+async function loadIssues() {
+  try {
+    const items = await api("/v1/issues?status=active");
+    $("issues").innerHTML = items.length ? items.map((i) => {
+      const st = i.current_stage, rec = (i.determination.recommendations[st.key] || {});
+      return `<div class="card" data-issue="${esc(i.issue_id)}">
+        <div class="row"><b>${esc(i.issue_id)} · ${esc(i.title)}</b><span>${esc(i.severity)}</span><span class="muted">${esc(i.pathway_title)}</span></div>
+        <div class="row muted"><span>Stage: <strong>${esc(st.name)}</strong></span><span>owner ${esc(st.owner === "@authority" ? i.authority_body : st.owner)}</span><span>corrective action due ${esc(i.correct_due)}</span></div>
+        <p><strong>${esc(st.decision)}</strong></p>
+        <div class="opts" role="radiogroup" aria-label="Options for ${esc(i.issue_id)}">${st.options.map((o) => `
+          <label><input type="radio" name="opt-${esc(i.issue_id)}" value="${esc(o.id)}" ${o.id === rec.option ? "checked" : ""}>
+            <span>${esc(o.label)} ${o.id === rec.option ? '<span class="rec">recommended</span>' : ""}</span></label>`).join("")}</div>
+        ${rec.rationale ? `<p class="why">Why: ${esc(rec.rationale)}</p>` : ""}
+        <textarea aria-label="Decision rationale for ${esc(i.issue_id)}" placeholder="Rationale (required, recorded in the audit trail)"></textarea>
+        <button class="primary" data-decide="1">Record decision</button>
+      </div>`; }).join("") : `<p class="muted">No open issues.</p>`;
+  } catch (e) { say(e.message, false); }
+}
+$("issues").addEventListener("click", async (ev) => {
+  if (!ev.target.closest("button[data-decide]")) return;
+  const card = ev.target.closest("[data-issue]"), id = card.dataset.issue;
+  const opt = card.querySelector("input[type=radio]:checked");
+  if (!opt) { say("Choose an option first", false); return; }
+  try {
+    const r = await api(`/v1/issues/${id}/decisions`, { method: "POST", body: JSON.stringify({ option: opt.value, rationale: card.querySelector("textarea").value }) });
+    say(`${id}: recorded '${opt.value}' - now ${r.status === "in_progress" ? "at stage " + r.current_stage.name : r.status}`, true);
+    await loadIssues();
+  } catch (e) { say(e.message, false); }
+});
+$("load-issues").addEventListener("click", loadIssues);
 </script>
 </body>
 </html>

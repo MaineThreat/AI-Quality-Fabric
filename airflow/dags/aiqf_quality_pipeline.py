@@ -1,4 +1,4 @@
-"""Daily governed-data pipeline: quality checks on Trino -> model monitoring -> evidence -> report.
+"""Daily governed-data pipeline: quality checks on Trino -> model monitoring -> issue pathways -> roadmap -> report.
 
 Every task calls the same functions as the CLI, so what is tested in CI is what runs in production.
 Queries run as `pipeline_svc` with source `airflow-*`, landing in the `pipelines` resource group.
@@ -42,6 +42,21 @@ def aiqf_quality_pipeline():
         if blocking:
             raise RuntimeError(f"blocking data controls failed: {blocking}")
 
+    @task
+    def resolution_roadmap() -> dict:
+        """Open/refresh governed issues from today's findings and publish the executive roadmap + brief."""
+        from aiqf import resolution
+        from aiqf.backend import TrinoBackend
+        from aiqf.governance.ledger import Ledger
+        from aiqf.quality import results_frame, run_checks
+
+        results, details = run_checks(TrinoBackend(source="airflow-resolution"), "resolution")
+        registry = resolution.Registry(Ledger(ROOT / "artifacts" / "governance.db"))
+        registry.intake(resolution.extract_findings(results_frame(results), details))
+        roadmap = resolution.build_roadmap(registry)
+        resolution.write_outputs(roadmap, ROOT / "reports")
+        return roadmap["summary"]
+
     @task(trigger_rule="all_done")
     def publish_report() -> None:
         from aiqf.cli import main
@@ -49,7 +64,10 @@ def aiqf_quality_pipeline():
         main(["--data", str(ROOT / "data"), "quality", "--json"])
 
     dq = data_quality()
+    rm = resolution_roadmap()
+    dq >> rm
     dq >> model_gate() >> blocking_controls(dq) >> publish_report()
+    rm >> publish_report()
 
 
 aiqf_quality_pipeline()

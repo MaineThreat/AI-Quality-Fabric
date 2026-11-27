@@ -1,0 +1,426 @@
+# Decision pathways to resolution - policy-as-code.
+#
+# Every finding the quality layer raises is mapped to ONE pathway (see aiqf/resolution.py:determine).
+# A pathway is an ordered set of stages. Each stage belongs to a roadmap phase, has an accountable
+# business role, a planned duration, and ends in a DECISION whose options route to the next stage,
+# to escalation, or to a terminal outcome. The final stage is always a closure sign-off whose
+# required authority depends on severity and risk tier ([authority] below).
+#
+# option.next:  <stage key> | "resolved" | "accepted_risk" | "escalate"
+
+[sla]   # calendar days from detection (CAPA convention): containment in place, corrective action in place.
+        # Effectiveness verification runs after "correct" and is forecast, not SLA-bound.
+critical = { contain = 2,  correct = 45 }
+serious  = { contain = 5,  correct = 60 }
+watch    = { contain = 10, correct = 30 }
+
+[authority]                   # who may sign off closure, and the API action they need
+critical_high_tier = { body = "Executive Risk Committee",       action = "signoff" }
+critical           = { body = "Accountable Executive",          action = "signoff" }
+default            = { body = "Process Owner",                  action = "resolve" }
+
+[phases]                      # roadmap phases, in order
+order = ["contain", "correct", "prevent", "assure"]
+labels = { contain = "Contain", correct = "Correct", prevent = "Prevent recurrence", assure = "Assure & close" }
+
+# ---------------------------------------------------------------------------------------------
+[pathways.supplier_capa]
+title = "Supplier corrective action (8D / CAPA)"
+finding = "recurring_defect"
+scenarios = ["manufacturing"]
+
+[[pathways.supplier_capa.stages]]
+key = "contain"
+phase = "contain"
+name = "Containment (8D D3)"
+owner = "Supplier Quality Engineer"
+days = 2
+decision = "Which containment level should apply to incoming lots from this supplier?"
+options = [
+  { id = "full_containment", label = "Quarantine + 100% inspection of all open lots", next = "root_cause" },
+  { id = "tightened",        label = "Tightened sampling (AQL 0.65) on new lots",     next = "root_cause" },
+]
+
+[[pathways.supplier_capa.stages]]
+key = "root_cause"
+phase = "correct"
+name = "Root cause analysis (D4)"
+owner = "Supplier Quality Engineer"
+days = 10
+decision = "Is the root cause confirmed by the supplier's evidence?"
+options = [
+  { id = "confirmed",     label = "Root cause confirmed - proceed to corrective action", next = "corrective_action" },
+  { id = "not_confirmed", label = "Evidence insufficient - escalate to supplier management", next = "escalate" },
+]
+
+[[pathways.supplier_capa.stages]]
+key = "corrective_action"
+phase = "prevent"
+name = "Permanent corrective action (D5-D7)"
+owner = "Supplier + Procurement"
+days = 21
+decision = "Has the corrective action been implemented and the control plan / PFMEA updated?"
+options = [
+  { id = "implemented", label = "Implemented - start effectiveness verification", next = "verify" },
+  { id = "re_source",   label = "Supplier cannot correct - initiate re-sourcing",   next = "verify" },
+]
+
+[[pathways.supplier_capa.stages]]
+key = "verify"
+phase = "assure"
+name = "Effectiveness verification (4 weeks of lots)"
+owner = "Supplier Quality Engineer"
+days = 28
+decision = "Did the supplier's rolling defect rate return to baseline?"
+options = [
+  { id = "effective",   label = "Back to baseline", next = "signoff" },
+  { id = "ineffective", label = "Still elevated - repeat root cause", next = "root_cause" },
+]
+
+[[pathways.supplier_capa.stages]]
+key = "signoff"
+phase = "assure"
+name = "Closure sign-off (D8)"
+owner = "@authority"
+days = 3
+decision = "Close the CAPA?"
+options = [
+  { id = "close",       label = "Close - evidence accepted",           next = "resolved" },
+  { id = "accept_risk", label = "Accept residual risk with monitoring", next = "accepted_risk" },
+  { id = "reopen",      label = "Reopen corrective action",           next = "corrective_action" },
+]
+
+[pathways.clinical_quality_review]
+title = "Clinical quality review (root cause analysis)"
+finding = "recurring_defect"
+scenarios = ["healthcare"]
+
+[[pathways.clinical_quality_review.stages]]
+key = "contain"
+phase = "contain"
+name = "Safety huddle + interim measures"
+owner = "Facility Quality Lead"
+days = 2
+decision = "Which interim measure should apply at this facility?"
+options = [
+  { id = "full_containment", label = "Mandatory follow-up call for every discharge", next = "rca" },
+  { id = "tightened",        label = "Follow-up for scores above 0.5 only",         next = "rca" },
+]
+
+[[pathways.clinical_quality_review.stages]]
+key = "rca"
+phase = "correct"
+name = "Root cause analysis (care pathway review)"
+owner = "Clinical Governance"
+days = 14
+decision = "What is the primary contributing factor?"
+options = [
+  { id = "process", label = "Discharge process / follow-up scheduling", next = "action_plan" },
+  { id = "staffing", label = "Staffing or capacity",                    next = "action_plan" },
+  { id = "unclear",  label = "Unclear - escalate to system-level review", next = "escalate" },
+]
+
+[[pathways.clinical_quality_review.stages]]
+key = "action_plan"
+phase = "prevent"
+name = "Improvement action plan (PDSA cycles)"
+owner = "Facility Quality Lead"
+days = 30
+decision = "Are the improvement actions implemented and audited?"
+options = [
+  { id = "implemented", label = "Implemented", next = "monitor" },
+]
+
+[[pathways.clinical_quality_review.stages]]
+key = "monitor"
+phase = "assure"
+name = "Outcome monitoring (8 weeks)"
+owner = "Clinical Governance"
+days = 56
+decision = "Has the readmission rate returned to the enterprise baseline?"
+options = [
+  { id = "effective",   label = "Yes", next = "signoff" },
+  { id = "ineffective", label = "No - repeat RCA", next = "rca" },
+]
+
+[[pathways.clinical_quality_review.stages]]
+key = "signoff"
+phase = "assure"
+name = "Closure sign-off"
+owner = "@authority"
+days = 3
+decision = "Close the clinical quality review?"
+options = [
+  { id = "close",       label = "Close", next = "resolved" },
+  { id = "accept_risk", label = "Accept residual risk with monitoring", next = "accepted_risk" },
+]
+
+[pathways.merchant_risk_review]
+title = "Merchant risk review"
+finding = "recurring_defect"
+scenarios = ["finance"]
+
+[[pathways.merchant_risk_review.stages]]
+key = "contain"
+phase = "contain"
+name = "Interim restriction"
+owner = "Fraud Operations"
+days = 1
+decision = "Which interim restriction should apply to this merchant?"
+options = [
+  { id = "full_containment", label = "Hold all transactions for manual review", next = "investigate" },
+  { id = "tightened",        label = "Lower review threshold to 0.5",          next = "investigate" },
+]
+
+[[pathways.merchant_risk_review.stages]]
+key = "investigate"
+phase = "correct"
+name = "Merchant investigation"
+owner = "Financial Crime"
+days = 10
+decision = "Outcome of the investigation?"
+options = [
+  { id = "compromised", label = "Merchant compromised - remediate controls", next = "remediate" },
+  { id = "complicit",   label = "Merchant complicit - offboard + report",    next = "remediate" },
+  { id = "false_alarm", label = "No merchant fault - restore",               next = "signoff" },
+]
+
+[[pathways.merchant_risk_review.stages]]
+key = "remediate"
+phase = "prevent"
+name = "Control remediation / offboarding"
+owner = "Merchant Services"
+days = 21
+decision = "Are remediation actions complete?"
+options = [
+  { id = "done", label = "Complete", next = "monitor" },
+]
+
+[[pathways.merchant_risk_review.stages]]
+key = "monitor"
+phase = "assure"
+name = "Post-remediation monitoring (30 days)"
+owner = "Fraud Operations"
+days = 30
+decision = "Fraud rate back to baseline?"
+options = [
+  { id = "effective",   label = "Yes", next = "signoff" },
+  { id = "ineffective", label = "No - reinvestigate", next = "investigate" },
+]
+
+[[pathways.merchant_risk_review.stages]]
+key = "signoff"
+phase = "assure"
+name = "Closure sign-off"
+owner = "@authority"
+days = 2
+decision = "Close the merchant review?"
+options = [
+  { id = "close",       label = "Close", next = "resolved" },
+  { id = "accept_risk", label = "Accept residual risk with monitoring", next = "accepted_risk" },
+]
+
+[pathways.model_risk_review]
+title = "Model risk review (SR 11-7 effective challenge)"
+finding = "model_deterioration"
+scenarios = ["healthcare", "finance", "manufacturing"]
+
+[[pathways.model_risk_review.stages]]
+key = "contain"
+phase = "contain"
+name = "Interim model controls"
+owner = "Model Owner"
+days = 1
+decision = "Which interim control should apply while the model is under review?"
+options = [
+  { id = "route_all_to_review", label = "Suspend auto-clear: route every case to human review", next = "diagnose" },
+  { id = "raise_threshold",     label = "Lower the review threshold by 0.10",                   next = "diagnose" },
+]
+
+[[pathways.model_risk_review.stages]]
+key = "diagnose"
+phase = "correct"
+name = "Diagnosis: data issue vs. concept drift"
+owner = "Model Validation"
+days = 5
+decision = "What is causing the performance loss?"
+options = [
+  { id = "data_issue",    label = "Upstream data / measurement change - fix the source, then recalibrate", next = "remediate" },
+  { id = "concept_drift", label = "Real-world relationship changed - retrain on recent validated data",   next = "remediate" },
+  { id = "retire",        label = "Model no longer fit for purpose - retire to manual process",           next = "signoff" },
+]
+
+[[pathways.model_risk_review.stages]]
+key = "remediate"
+phase = "prevent"
+name = "Recalibrate / retrain under change control"
+owner = "Model Owner"
+days = 10
+decision = "Did the candidate model pass the release gate?"
+options = [
+  { id = "passed", label = "Gate passed - submit for independent validation", next = "validate" },
+  { id = "failed", label = "Gate failed - return to diagnosis",              next = "diagnose" },
+]
+
+[[pathways.model_risk_review.stages]]
+key = "validate"
+phase = "assure"
+name = "Independent validation + shadow run (2 weeks)"
+owner = "Model Validation"
+days = 14
+decision = "Does the shadow run confirm performance on live data?"
+options = [
+  { id = "confirmed", label = "Confirmed - recommend redeployment", next = "signoff" },
+  { id = "rejected",  label = "Not confirmed",                      next = "remediate" },
+]
+
+[[pathways.model_risk_review.stages]]
+key = "signoff"
+phase = "assure"
+name = "Redeployment / closure sign-off"
+owner = "@authority"
+days = 2
+decision = "Approve redeployment and close the review?"
+options = [
+  { id = "close",       label = "Approve and close", next = "resolved" },
+  { id = "accept_risk", label = "Keep interim controls; accept residual risk", next = "accepted_risk" },
+]
+
+[pathways.data_change_reconciliation]
+title = "Upstream data change reconciliation"
+finding = "input_drift"
+scenarios = ["healthcare", "finance", "manufacturing"]
+
+[[pathways.data_change_reconciliation.stages]]
+key = "contain"
+phase = "contain"
+name = "Freeze model refresh on affected feature"
+owner = "Data Owner"
+days = 1
+decision = "Freeze automated retraining until the source is reconciled?"
+options = [
+  { id = "freeze", label = "Freeze retraining and flag the feature in the catalog", next = "reconcile" },
+]
+
+[[pathways.data_change_reconciliation.stages]]
+key = "reconcile"
+phase = "correct"
+name = "Source reconciliation with the system owner"
+owner = "Data Owner"
+days = 7
+decision = "Is the new distribution a defect or a legitimate definition change?"
+options = [
+  { id = "fix_upstream",        label = "Defect - correct at source and backfill",             next = "contract" },
+  { id = "accept_new_baseline", label = "Legitimate change - version the definition, rebaseline", next = "contract" },
+]
+
+[[pathways.data_change_reconciliation.stages]]
+key = "contract"
+phase = "prevent"
+name = "Update data contract + drift alert"
+owner = "Data Platform"
+days = 5
+decision = "Is the data contract versioned and the drift alert active?"
+options = [
+  { id = "done", label = "Done", next = "signoff" },
+]
+
+[[pathways.data_change_reconciliation.stages]]
+key = "signoff"
+phase = "assure"
+name = "Closure sign-off"
+owner = "@authority"
+days = 2
+decision = "Close the reconciliation?"
+options = [
+  { id = "close", label = "Close", next = "resolved" },
+]
+
+[pathways.data_integrity_remediation]
+title = "Data integrity remediation"
+finding = "data_integrity"
+scenarios = ["healthcare", "finance", "manufacturing"]
+
+[[pathways.data_integrity_remediation.stages]]
+key = "contain"
+phase = "contain"
+name = "Block downstream use of affected records"
+owner = "Data Owner"
+days = 1
+decision = "Block downstream reporting on the affected records?"
+options = [
+  { id = "block", label = "Block and notify consumers", next = "reconcile" },
+]
+
+[[pathways.data_integrity_remediation.stages]]
+key = "reconcile"
+phase = "correct"
+name = "Reconcile against the system of record"
+owner = "Data Owner"
+days = 5
+decision = "What happened to the missing source records?"
+options = [
+  { id = "purged_legitimately", label = "Purged under retention policy - void the predictions",   next = "control" },
+  { id = "lost_in_pipeline",    label = "Lost in the pipeline - restore and re-score",            next = "control" },
+]
+
+[[pathways.data_integrity_remediation.stages]]
+key = "control"
+phase = "prevent"
+name = "Add pipeline control (FK / tombstone propagation)"
+owner = "Data Platform"
+days = 10
+decision = "Is the preventive control deployed and tested?"
+options = [
+  { id = "done", label = "Deployed", next = "signoff" },
+]
+
+[[pathways.data_integrity_remediation.stages]]
+key = "signoff"
+phase = "assure"
+name = "Closure sign-off"
+owner = "@authority"
+days = 2
+decision = "Close the remediation?"
+options = [
+  { id = "close", label = "Close", next = "resolved" },
+]
+
+[pathways.ingestion_incident]
+title = "Ingestion incident triage"
+finding = "ingestion_anomaly"
+scenarios = ["healthcare", "finance", "manufacturing"]
+
+[[pathways.ingestion_incident.stages]]
+key = "triage"
+phase = "contain"
+name = "Triage volume anomaly"
+owner = "Data Platform"
+days = 2
+decision = "Is the spike a replayed or duplicated batch?"
+options = [
+  { id = "replay",   label = "Replay - deduplicate",               next = "correct" },
+  { id = "genuine",  label = "Genuine volume - no data action",    next = "signoff" },
+]
+
+[[pathways.ingestion_incident.stages]]
+key = "correct"
+phase = "correct"
+name = "Deduplicate and add idempotent load key"
+owner = "Data Platform"
+days = 5
+decision = "Duplicates removed and idempotency key in place?"
+options = [
+  { id = "done", label = "Done", next = "signoff" },
+]
+
+[[pathways.ingestion_incident.stages]]
+key = "signoff"
+phase = "assure"
+name = "Closure sign-off"
+owner = "@authority"
+days = 1
+decision = "Close the incident?"
+options = [
+  { id = "close", label = "Close", next = "resolved" },
+]

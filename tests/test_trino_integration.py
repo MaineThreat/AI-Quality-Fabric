@@ -77,3 +77,15 @@ def test_resource_groups_route_by_source():
     groups = dict(zip(q.source, q.rg, strict=False))
     assert "dashboards" in groups["superset-dashboard"]
     assert "pipelines" in groups["airflow-dq"]
+
+
+def test_executives_can_query_the_roadmap_joined_to_master_data():
+    """Federated: roadmap stages (lake) with the accountable owner of the affected unit (pg)."""
+    df = trino("exec_analyst", "superset-roadmap").query("""
+        SELECT r.issue_id, r.subject, r.stage_name, r.phase, r.end_date, o.unit_name, o.accountable_owner
+        FROM lake.quality.resolution_roadmap r
+        JOIN pg.ops.org_units o ON o.unit_id = r.subject AND o.scenario = r.scenario
+        WHERE r.state <> 'done'
+        ORDER BY r.end_date""")
+    assert set(df.subject) == {"FAC-007", "MER-007", "SUP-007"}, "every recurring-defect roadmap row resolves to its owner"
+    assert df.accountable_owner.notna().all() and set(df.phase) <= {"contain", "correct", "prevent", "assure"}

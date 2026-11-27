@@ -36,7 +36,7 @@ jobs:
       - name: Release gate (fails the pipeline if any model breaches policy)
         run: aiqf gate | tee gate.txt
       - name: Infra DDL drift check
-        run: aiqf render-sql && git diff --exit-code -- infra/postgres sql/trino
+        run: aiqf render-sql && git diff --exit-code -- infra/postgres sql/trino docs/governance/decision-pathways.md
       - uses: actions/upload-artifact@v4
         with:
           name: governance-evidence

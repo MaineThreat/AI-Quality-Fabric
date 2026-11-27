@@ -104,9 +104,9 @@
     <rect class="box" x="684" y="450" width="202" height="104" rx="8"/>
     <text class="hb" x="696" y="471">INTELLIGENCE</text>
     <text class="s" x="696" y="490">federated outcome KPIs</text>
-    <text class="s" x="696" y="505">risk register for executives</text>
-    <text class="s" x="696" y="520">test-health trends</text>
-    <text class="s" x="696" y="535">evidence packs per scenario</text>
+    <text class="s" x="696" y="505">decision pathway per finding</text>
+    <text class="s" x="696" y="520">dated resolution roadmap</text>
+    <text class="s" x="696" y="535">evidence packs, test health</text>
   </g>
 
   <path class="flow" d="M240,566 V594" marker-end="url(#a)"/>
@@ -120,22 +120,22 @@
   <text class="s" x="48" y="672">API-key auth → role policy → contract → score → risk-tier routing</text>
   <rect class="box" x="36" y="692" width="194" height="46" rx="8"/>
   <text class="b" x="48" y="711">Human review console</text>
-  <text class="s" x="48" y="728">approve / reject + rationale</text>
+  <text class="s" x="48" y="728">approvals + pathway decisions</text>
   <rect class="box" x="240" y="692" width="194" height="46" rx="8"/>
-  <text class="b" x="252" y="711">Audit &amp; evidence API</text>
-  <text class="s" x="252" y="728">verify chain · export pack</text>
+  <text class="b" x="252" y="711">Resolution &amp; audit API</text>
+  <text class="s" x="252" y="728">issue decisions · audit · evidence</text>
 
   <rect class="panel" x="470" y="600" width="430" height="150" rx="10"/>
   <text class="h" x="486" y="622">DECISION INTELLIGENCE &amp; ORCHESTRATION</text>
   <rect class="box" x="486" y="634" width="194" height="50" rx="8"/>
-  <text class="b" x="498" y="654">Executive dashboard</text>
-  <text class="s" x="498" y="672">outcomes · risks · controls</text>
+  <text class="b" x="498" y="654">Executive dashboard + brief</text>
+  <text class="s" x="498" y="672">outcomes · roadmap · decisions</text>
   <rect class="box" x="690" y="634" width="194" height="50" rx="8"/>
   <text class="b" x="702" y="654">Apache Superset</text>
   <text class="s" x="702" y="672">trino://superset@…/lake</text>
   <rect class="box" x="486" y="692" width="398" height="46" rx="8"/>
   <text class="b" x="498" y="711">Apache Airflow · daily governed-data DAG</text>
-  <text class="s" x="498" y="728">DQ on Trino → model gate → blocking controls → publish</text>
+  <text class="s" x="498" y="728">DQ on Trino → gate → issue pathways → roadmap → publish</text>
 
   <!-- CI/CD lane -->
   <rect class="ci" x="920" y="80" width="260" height="486" rx="10"/>
@@ -178,7 +178,7 @@
 
   <!-- Outcome bar -->
   <rect x="20" y="770" width="1160" height="44" rx="10" fill="#10233f"/>
-  <text x="600" y="797" text-anchor="middle" font-size="14" font-weight="600" fill="#ffffff">Enterprise decision intelligence · evidence-backed reporting · human oversight · governed AI decisions</text>
+  <text x="600" y="797" text-anchor="middle" font-size="14" font-weight="600" fill="#ffffff">Enterprise decision intelligence · decision pathways to resolution · implementation roadmaps · governed AI decisions</text>
 
   <!-- Legend -->
   <g transform="translate(330,832)">

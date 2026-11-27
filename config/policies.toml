@@ -35,3 +35,5 @@ analyst  = ["predict", "read"]
 reviewer = ["read", "approve"]
 auditor  = ["read", "audit"]
 service  = ["predict"]
+risk_owner = ["read", "resolve"]               # stage decisions on resolution pathways
+executive  = ["read", "resolve", "signoff"]    # closure of critical issues

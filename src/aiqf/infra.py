@@ -12,6 +12,7 @@ from aiqf.scenarios import ROOT, SCENARIOS
 
 PG_INIT = ROOT / "infra" / "postgres" / "02_tables.sql"
 LAKE_DDL = ROOT / "sql" / "trino" / "01_lake_tables.sql"
+PATHWAYS_DOC = ROOT / "docs" / "governance" / "decision-pathways.md"
 
 _ARROW_TO_TRINO = {"int64": "BIGINT", "int32": "INTEGER", "double": "DOUBLE", "float": "REAL", "string": "VARCHAR",
                    "large_string": "VARCHAR", "bool": "BOOLEAN", "date32[day]": "DATE", "timestamp[ms]": "TIMESTAMP(3)"}
@@ -62,4 +63,7 @@ def render_lake(data_dir: Path) -> str:
 def write_all(data_dir: Path) -> list[Path]:
     PG_INIT.write_text(render_pg())
     LAKE_DDL.write_text(render_lake(data_dir))
-    return [PG_INIT, LAKE_DDL]
+    from aiqf.resolution import pathways_markdown
+
+    PATHWAYS_DOC.write_text(pathways_markdown())
+    return [PG_INIT, LAKE_DDL, PATHWAYS_DOC]

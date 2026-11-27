@@ -57,7 +57,15 @@ WHERE action LIKE 'approval.%'
 GROUP BY scenario, actor, action
 ORDER BY scenario, action;
 
--- 6. PERFORMANCE ENGINEERING: inspect the plan - the merchant filter is pushed into PostgreSQL,
+-- 6. EXECUTIVE ROADMAP: open milestones in the next 30 days with the accountable owner from master data
+SELECT r.end_date, r.issue_id, r.severity, r.phase, r.stage_name, r.owner AS stage_owner,
+       o.unit_name, o.accountable_owner, r.schedule
+FROM lake.quality.resolution_roadmap r
+LEFT JOIN pg.ops.org_units o ON o.unit_id = r.subject AND o.scenario = r.scenario
+WHERE r.state <> 'done' AND r.end_date <= r.as_of + INTERVAL '30' DAY
+ORDER BY r.end_date, r.severity;
+
+-- 7. PERFORMANCE ENGINEERING: inspect the plan - the merchant filter is pushed into PostgreSQL,
 --    the scenario filter is applied while scanning Parquet, and the join is distributed.
 EXPLAIN
 SELECT t.merchant_id, count(*) AS predictions

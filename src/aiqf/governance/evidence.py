@@ -45,6 +45,7 @@ def build_evidence_pack(scenario: str, ledger: Ledger, model_dir: Path, quality:
             "controls": ["segregation of duties (requester != reviewer)", "mandatory rationale",
                          "role-based authorisation on decision endpoint"],
         },
+        "issue_resolution": _issues(ledger, scenario),
         "audit_trail": ledger.verify(),
     }
     return pack
@@ -58,3 +59,11 @@ def write_evidence(out_dir: Path, ledger: Ledger, model_dir: Path, quality: pd.D
         p.write_text(json.dumps(build_evidence_pack(key, ledger, model_dir, quality), indent=2, default=str))
         paths.append(p)
     return paths
+
+
+def _issues(ledger: Ledger, scenario: str) -> list[dict]:
+    from aiqf.resolution import Registry
+
+    return [{k: i[k] for k in ("issue_id", "title", "severity", "status", "pathway_title", "stage_key", "authority_body",
+                               "opened_at", "correct_due", "decisions")} | {"determination": i["determination"]["rationale"]}
+            for i in Registry(ledger).issues(scenario=scenario)]
