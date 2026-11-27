@@ -1188,6 +1188,93 @@
           "overdue_days": 0
         }
       ]
+    },
+    {
+      "issue_id": "ISS-0013",
+      "subject": "daily_volume",
+      "title": "Financial risk intelligence: ingestion volume anomaly (1 day(s))",
+      "scenario": "finance",
+      "severity": "watch",
+      "status": "open",
+      "pathway": "Ingestion incident triage",
+      "authority": "Process Owner",
+      "escalated": false,
+      "opened": "2026-11-27",
+      "contain_due": "2026-12-07",
+      "correct_due": "2026-12-27",
+      "forecast_corrected": "2026-12-04",
+      "forecast_completion": "2026-12-05",
+      "schedule": "on_track",
+      "days_late": 0,
+      "depends_on": [],
+      "next_decision": {
+        "stage": "Triage volume anomaly",
+        "question": "Is the spike a replayed or duplicated batch?",
+        "owner": "Data Platform",
+        "due": "2026-11-29",
+        "options": [
+          "Replay - deduplicate",
+          "Genuine volume - no data action"
+        ],
+        "recommended": "Replay - deduplicate",
+        "overdue_days": 0,
+        "rationale": "Spike is a multiple of normal daily volume with repeated payloads - consistent with a replayed batch."
+      },
+      "why": [
+        "Daily volume z-score up to 16.0 on 2026-08-29.",
+        "Severity watch; closure requires sign-off by Process Owner."
+      ],
+      "items": [
+        {
+          "stage": "triage",
+          "name": "Triage volume anomaly",
+          "phase": "contain",
+          "start": "2026-11-27",
+          "end": "2026-11-29",
+          "state": "current",
+          "owner": "Data Platform",
+          "decision": "Is the spike a replayed or duplicated batch?",
+          "options": [
+            "Replay - deduplicate",
+            "Genuine volume - no data action"
+          ],
+          "recommended": "Replay - deduplicate",
+          "recommendation_rationale": "Spike is a multiple of normal daily volume with repeated payloads - consistent with a replayed batch.",
+          "overdue_days": 0
+        },
+        {
+          "stage": "correct",
+          "name": "Deduplicate and add idempotent load key",
+          "phase": "correct",
+          "start": "2026-11-29",
+          "end": "2026-12-04",
+          "state": "planned",
+          "owner": "Data Platform",
+          "decision": "Duplicates removed and idempotency key in place?",
+          "options": [
+            "Done"
+          ],
+          "recommended": null,
+          "recommendation_rationale": null,
+          "overdue_days": 0
+        },
+        {
+          "stage": "signoff",
+          "name": "Closure sign-off",
+          "phase": "assure",
+          "start": "2026-12-04",
+          "end": "2026-12-05",
+          "state": "planned",
+          "owner": "Process Owner",
+          "decision": "Close the incident?",
+          "options": [
+            "Close"
+          ],
+          "recommended": null,
+          "recommendation_rationale": null,
+          "overdue_days": 0
+        }
+      ]
     }
   ],
   "horizon": {
@@ -1394,6 +1481,27 @@
         "phase": "assure",
         "owner": "Process Owner",
         "due": "2026-12-04"
+      },
+      {
+        "issue_id": "ISS-0013",
+        "milestone": "Triage volume anomaly",
+        "phase": "contain",
+        "owner": "Data Platform",
+        "due": "2026-11-29"
+      },
+      {
+        "issue_id": "ISS-0013",
+        "milestone": "Deduplicate and add idempotent load key",
+        "phase": "correct",
+        "owner": "Data Platform",
+        "due": "2026-12-04"
+      },
+      {
+        "issue_id": "ISS-0013",
+        "milestone": "Closure sign-off",
+        "phase": "assure",
+        "owner": "Process Owner",
+        "due": "2026-12-05"
       }
     ],
     "31-60 days": [
@@ -1488,13 +1596,13 @@
     ]
   },
   "summary": {
-    "active": 11,
+    "active": 12,
     "by_severity": {
       "critical": 5,
       "serious": 2,
-      "watch": 4
+      "watch": 5
     },
-    "decisions_due_7d": 10,
+    "decisions_due_7d": 11,
     "at_risk": 1,
     "escalated": 0,
     "overdue_decisions": 8,

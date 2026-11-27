@@ -1,6 +1,6 @@
 # Executive brief: risk resolution roadmap (2026-11-27)
 
-**11 active issues**: 5 critical, 2 serious, 4 watch. **10 decisions are due within 7 days**; 8 are already overdue, including 7 issue(s) still uncontained past their containment SLA. 1 issue(s) are forecast to miss their corrective-action SLA; 5 require executive sign-off to close.
+**12 active issues**: 5 critical, 2 serious, 5 watch. **11 decisions are due within 7 days**; 8 are already overdue, including 7 issue(s) still uncontained past their containment SLA. 1 issue(s) are forecast to miss their corrective-action SLA; 5 require executive sign-off to close.
 
 ## Decisions required
 
@@ -17,6 +17,7 @@
 | ISS-0006: Financial risk intelligence: input distribution shift on device_risk_score for 5 week(s) - investigate | watch | Hold automated retraining on the shifted feature while the shift is investigated? | Data Owner | 2026-11-28 (**overdue 11d**) | - | Distribution shift is not by itself evidence of model failure; no performance degradation has been evidenced on labelled outcomes. |
 | ISS-0010: Manufacturing supplier quality: input distribution shift on cpk for 4 week(s) - investigate | watch | Hold automated retraining on the shifted feature while the shift is investigated? | Data Owner | 2026-11-28 (**overdue 11d**) | - | Distribution shift is not by itself evidence of model failure; no performance degradation has been evidenced on labelled outcomes. |
 | ISS-0011: Manufacturing supplier quality: ingestion volume anomaly (2 day(s)) | watch | Is the spike a replayed or duplicated batch? | Data Platform | 2026-11-28 (**overdue 10d**) | Replay - deduplicate | Spike is a multiple of normal daily volume with repeated payloads - consistent with a replayed batch. |
+| ISS-0013: Financial risk intelligence: ingestion volume anomaly (1 day(s)) | watch | Is the spike a replayed or duplicated batch? | Data Platform | 2026-11-29 | Replay - deduplicate | Spike is a multiple of normal daily volume with repeated payloads - consistent with a replayed batch. |
 
 ## Implementation roadmap
 
@@ -31,16 +32,19 @@
 - 2026-11-28 · ISS-0010 · Contain: Investigate the shift; hold automated retraining (Data Owner)
 - 2026-11-28 · ISS-0011 · Contain: Triage volume anomaly (Data Platform)
 - 2026-11-29 · ISS-0012 · Prevent recurrence: Add pipeline control (FK / tombstone propagation) (Data Platform)
+- 2026-11-29 · ISS-0013 · Contain: Triage volume anomaly (Data Platform)
 - 2026-12-01 · ISS-0012 · Assure & close: Closure sign-off (Executive Risk Committee)
 - 2026-12-02 · ISS-0001 · Correct: Root cause analysis (care pathway review) (Clinical Governance)
 - 2026-12-03 · ISS-0004 · Correct: Deduplicate and add idempotent load key (Data Platform)
 - 2026-12-03 · ISS-0011 · Correct: Deduplicate and add idempotent load key (Data Platform)
 - 2026-12-04 · ISS-0004 · Assure & close: Closure sign-off (Process Owner)
 - 2026-12-04 · ISS-0011 · Assure & close: Closure sign-off (Process Owner)
+- 2026-12-04 · ISS-0013 · Correct: Deduplicate and add idempotent load key (Data Platform)
 - 2026-12-05 · ISS-0007 · Correct: Root cause: measurement, representation or label bias (Responsible AI Lead)
 - 2026-12-05 · ISS-0003 · Correct: Source reconciliation with the system owner (Data Owner)
 - 2026-12-05 · ISS-0006 · Correct: Source reconciliation with the system owner (Data Owner)
 - 2026-12-05 · ISS-0010 · Correct: Source reconciliation with the system owner (Data Owner)
+- 2026-12-05 · ISS-0013 · Assure & close: Closure sign-off (Process Owner)
 - 2026-12-08 · ISS-0005 · Correct: Merchant investigation (Financial Crime)
 - 2026-12-10 · ISS-0003 · Prevent recurrence: Update data contract + drift alert (Data Platform)
 - 2026-12-10 · ISS-0006 · Prevent recurrence: Update data contract + drift alert (Data Platform)
@@ -165,6 +169,14 @@
 ▶ Triage volume anomaly → Deduplicate and add idempotent load key → Closure sign-off
 
 - Daily volume z-score up to 15.0 on 2026-06-03, 2026-08-29.
+- Severity watch; closure requires sign-off by Process Owner.
+
+### ISS-0013 · Financial risk intelligence: ingestion volume anomaly (1 day(s))
+*Pathway:* Ingestion incident triage · *Closure authority:* Process Owner · *Corrective action due:* 2026-12-27, forecast 2026-12-04 (on track) · *Forecast closure:* 2026-12-05
+
+▶ Triage volume anomaly → Deduplicate and add idempotent load key → Closure sign-off
+
+- Daily volume z-score up to 16.0 on 2026-08-29.
 - Severity watch; closure requires sign-off by Process Owner.
 
 ---

@@ -1,4 +1,6 @@
--- Showcase queries: run with  docker compose exec trino trino --user qa_engineer -f /dev/stdin < sql/trino/02_showcase_queries.sql
+-- Showcase queries. Run over TLS with the generated credentials, e.g.:
+--   docker compose exec -T -e TRINO_PASSWORD=<qa_engineer password> trino trino --server https://localhost:8443 \
+--     --truststore-path /etc/trino-secrets/trino.pem --user qa_engineer --password < sql/trino/02_showcase_queries.sql
 -- Every query joins or analyses data across two systems (PostgreSQL `pg` and Parquet-on-S3 `lake`)
 -- without copying either into a warehouse first.
 

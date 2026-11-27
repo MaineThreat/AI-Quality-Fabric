@@ -85,14 +85,15 @@ Likelihood (L) and impact (I) are scored 1–5. Inherent rating = L × I before 
 | ID | Risk | Scn | L | I | Inh. | Controls (code) | Residual | Owner |
 |---|---|---|---|---|---|---|---|---|
 | R1 | Model acts on a high-risk case without human judgement | HC, FIN | 4 | 5 | 20 | Risk-tier routing to `pending_human_review`; approval queue; SoD; mandatory rationale (`api/app.py`, `ledger.py`) | **Low** | Clinical / fraud ops lead |
-| R2 | Upstream measurement change silently degrades the model | all | 4 | 4 | 16 | Weekly PSI per drift feature, AUC vs baseline windows (`quality.model_deterioration_sql`), dashboard escalation | **Medium**: detection is weekly, not real-time | Model risk |
+| R2 | Upstream measurement change silently degrades the model | all | 4 | 4 | 16 | Two separate signals: distribution shift (PSI, status *investigate*, `quality.distribution_shift_sql`) and degradation on labelled outcomes with statistical evidence (AUC confidence bound or persistence vs. gate / holdout baseline, `quality.performance_degradation_sql`); a shift alone never declares the model failed | **Medium**: weekly cadence; outcome labels lag, so degradation is evidenced later than a shift | Model risk |
 | R3 | Bad or duplicate source data trains or scores the model | all | 4 | 4 | 16 | `ml.validate_for_training` drops duplicates and out-of-contract rows; lineage counts in the model card; DQ suite | **Low** | Data owner |
+| R12 | Default or shared credentials reach a deployment | all | 3 | 5 | 15 | No defaults exist: `aiqf init-secrets` generates all credentials; API fails closed without keys; demo mode only when explicitly selected and reported on `/health`; CI asserts the container refuses to start without keys and rejects demo keys | **Low** | Platform team |
 | R4 | Decision trail altered after the fact | all | 2 | 5 | 10 | Append-only triggers + SHA-256 hash chain; `/v1/audit/verify`; tamper test | **Low**: a privileged DB admin can still rewrite the *entire* chain. See G3 | Internal audit |
 | R5 | Sensitive identifiers exposed to broad audiences | HC, FIN | 3 | 4 | 12 | Trino column masks (hashed IDs, age bands) for `exec_analyst` and `superset`; audit table denied | **Low** | Data protection officer |
 | R6 | Predictions reference records that were purged or corrected upstream | FIN | 3 | 3 | 9 | Federated anti-join control (blocking in Airflow) | **Low** | Data owner |
 | R7 | Analytical workloads starve operational dashboards | all | 3 | 3 | 9 | Trino resource groups with per-source selectors and concurrency limits | **Low** | Platform team |
 | R8 | Recurring supplier / merchant / facility issue unnoticed | all | 3 | 4 | 12 | Rolling-window recurring-defect detection with named owner | **Low** | Quality / risk owner |
-| R9 | Unfair performance across patient or customer groups | HC, FIN | 3 | 5 | 15 | **Not yet controlled** (synthetic data has no protected attributes). See G1 | **High** | Responsible AI lead |
+| R9 | Unfair performance across patient or customer groups | HC, FIN | 3 | 5 | 15 | Group fairness (selection ratio, TPR and FPR gaps) with Bonferroni-corrected bootstrap intervals and minimum group sizes, in the release gate and in production monitoring; `fairness_review` pathway; attributes restricted and never model inputs (`fairness.py`, [method](fairness-evaluation.md)) | **Medium**: demonstrated on synthetic attributes only; low power for TPR on small groups; real deployment needs legal review and real data | Responsible AI lead |
 | R10 | Unreviewed model or code reaches production | all | 3 | 4 | 12 | CI gate, Docker build-time gate, runtime refusal, branch CI on every push | **Low** | Engineering lead |
 | R11 | Flaky automated tests erode confidence and hide regressions | platform | 3 | 2 | 6 | JUnit ingested into `lake.quality.test_results`; flaky-test ranking on dashboard | **Low** | QA lead |
 
@@ -133,13 +134,13 @@ The pathways themselves are policy-as-code (`config/pathways.toml`). Their flowc
 
 | ID | Gap | Plan |
 |---|---|---|
-| G1 | No fairness or bias testing (synthetic data has no protected attributes) | Add a synthetic sex/age-band/region attribute; compute per-group AUC, TPR and FPR in `model_evaluations`; add a disparity threshold to the gate |
-| G2 | API keys are demo values; Trino runs HTTP with asserted users | Production: OIDC/OAuth2 on the API; Trino `http-server.authentication.type=OAUTH2` or PASSWORD over TLS with internal shared secret; secrets from a vault |
+| G1 | Fairness evaluated on **synthetic** attributes only; small groups give low power for TPR | Real deployment: evaluate on governed real attributes under legal review, choose binding metrics per use case, size monitoring windows for power |
+| G2 | **Partly closed.** Done: hashed API keys with fail-closed startup; Trino TLS + password authentication + shared secret; generated credentials with no defaults. Remaining: SSO (OIDC) instead of API keys and a password file; organisational PKI instead of the private CA; a secrets manager instead of a single-host `secrets/` directory | Integrate the organisation's IdP and PKI; move `secrets/` into Vault / cloud KMS |
 | G3 | A DB superuser could rebuild the whole hash chain | Periodically anchor the head hash externally (WORM object lock or signed timestamp) |
 | G4 | Monitoring is batch (weekly windows) | Stream predictions to Kafka; Trino Kafka connector for near-real-time windows |
 | G5 | Model explainability is global (coefficients) | Add per-decision reason codes (top contributing features) to each approval request |
 | G7 | Pathway SLAs and durations are illustrative defaults | Calibrate against historical CAPA, incident and model-change cycle times |
-| G6 | MinIO image could not be pulled in the build sandbox; compose was verified end to end against SeaweedFS (S3-compatible) | Run `trino-integration` against MinIO in a networked CI runner |
+| G6 | **Closed.** No freely pullable MinIO image exists (the pinned quay.io tag returned 401 in CI; the Docker Hub repository is gone), so MinIO is built from its pinned source release. The integration suite runs on MinIO **and** SeaweedFS as separate jobs, and a pass on one is not evidence for the other | Keep both jobs. Track MinIO's licensing and distribution changes before production use |
 
 ## 8. Evidence index
 

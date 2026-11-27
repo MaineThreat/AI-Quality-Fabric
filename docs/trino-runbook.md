@@ -38,6 +38,18 @@ The DDL is **generated, not hand-written**:
 - It builds `sql/trino/01_lake_tables.sql` from the actual Parquet schemas.
 - `tests/test_infra.py` and the CI job fail if either file drifts from the code.
 
+## 3a. Engine parity: scope of the claim
+
+`test_same_results_as_local_engine` runs every platform quality check on Trino and on the DuckDB stand-in, and requires identical results. That establishes parity **for these queries, on this data, with this configuration** - enough to let CI and a laptop exercise the same SQL. It does not establish that DuckDB and Trino are equivalent. The queries deliberately avoid known divergence points:
+
+- implicit type coercion;
+- NULL ordering without an explicit `NULLS FIRST/LAST`;
+- integer division (values are `CAST(... AS DOUBLE)`);
+- timestamp precision;
+- approximate aggregates (`approx_percentile`).
+
+Any new query must be added to the parity test before it is relied on in both engines.
+
 ## 3. Federated queries (Ch. 1 "Federated Queries", Ch. 8–9 SQL)
 
 The quality layer's consistency control anti-joins the two systems in one statement:
@@ -79,12 +91,21 @@ More examples, covering CTEs, window functions with a named `WINDOW`, subqueries
 | Column masking | `exec_analyst` and `superset` see hashed encounter and transaction IDs and 10-year age bands | `rules.json` → `columns[].mask` |
 | Table denial | Executives and BI cannot read `audit_events`; `ml_service` cannot read master data | `rules.json` |
 | Connector credentials | `${ENV:...}` substitution, never stored in files; read-only `trino_reader` in PostgreSQL | `etc/catalog/*.properties`, `infra/postgres/01_roles.sh` |
-| Authentication | **Demo only:** user is asserted by the client. Production: TLS + `http-server.authentication.type=OAUTH2` (or PASSWORD/LDAP), `internal-communication.shared-secret` | see risk assessment, gap G2 |
+| Transport | TLS on 8443 with a private CA-signed certificate (`infra/trino/make-certs.sh`); plain HTTP 8080 stays on the private compose network for node-to-node traffic and is never published | `coordinator/config.properties` |
+| Authentication | `PASSWORD` with the file authenticator (bcrypt hashes from `aiqf init-secrets`); `internal-communication.shared-secret` authenticates nodes | `etc/password-authenticator.properties` |
+| Remaining gap | Organisational PKI instead of the private CA; LDAP / OAuth2 (SSO) instead of a password file | risk assessment, gap G2 |
 
 Verify:
 
 ```bash
-pytest -m trino -k "masking or denied"
+make test-trino      # includes wrong-password, foreign-CA and plaintext-HTTP negative tests
+```
+
+Clients connect with the platform CA and per-user credentials:
+
+```bash
+TRINO_CA_FILE=secrets/trino/trino.pem TRINO_CREDENTIALS_FILE=secrets/trino_users.local.json \
+  TRINO_USER=qa_engineer aiqf quality
 ```
 
 ## 6. Workload management (Ch. 12 "Resource Groups")
@@ -105,7 +126,7 @@ Selectors match on `source` (the client application name) and `user`. `TrinoBack
 aiqf monitor-trino      # nodes, queries by state/source, slowest queries (with resource group), failures
 ```
 
-Web UI: http://localhost:8080. The fixed UI user is `platform_admin` (demo).
+Web UI: https://localhost:8443/ui/ (form login with a generated password; trust `secrets/trino/trino.pem`).
 
 Alerting ideas, each one query on `system.runtime.queries`:
 
@@ -117,10 +138,11 @@ Alerting ideas, each one query on `system.runtime.queries`:
 
 | Task | Command |
 |---|---|
-| Start the core stack | `make up` (MinIO) or `make up-seaweedfs` (S3-compatible alternative) |
+| Generate credentials | `make secrets` (idempotent; `aiqf init-secrets --force` rotates all of them) |
+| Start the core stack | `make up` (MinIO, built from source) or `make up-seaweedfs` (a different S3 implementation, not MinIO) |
 | Run all quality checks on Trino | `make quality-trino` |
 | Integration tests | `make test-trino` |
-| Interactive SQL | `docker compose exec trino trino --user qa_engineer` |
+| Interactive SQL | `docker compose exec trino trino --server https://localhost:8443 --truststore-path /etc/trino-secrets/trino.pem --user qa_engineer --password` |
 | Reload access rules | edit `infra/trino/etc/rules.json`; it is picked up within 30 s |
 | Add a source | add `infra/trino/etc/catalog/<name>.properties`, restart `trino` and `trino-worker` |
 | Tear down | `make down` |

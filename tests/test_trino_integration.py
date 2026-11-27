@@ -99,7 +99,8 @@ def test_cluster_has_coordinator_and_worker():
 
 
 def test_same_results_as_local_engine(pipeline):
-    """The SQL is engine-portable: Trino and the DuckDB stand-in agree on every check."""
+    """Parity for THESE queries on THIS data and configuration: Trino and the DuckDB stand-in return identical
+    results for every platform quality check. This is not a claim that the two engines are equivalent."""
     remote, _ = quality.run_checks(pipeline, "trino")
     local, _ = quality.run_checks(LocalBackend(DATA), "local")
     cols = ["scenario", "check_name", "rows_checked", "failed_rows", "status"]

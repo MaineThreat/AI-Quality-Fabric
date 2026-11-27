@@ -21,10 +21,10 @@ The platform is demonstrated in three regulated domains:
 
 | Deliverable | Where | Proof |
 |---|---|---|
-| **Working automated QA project** | `tests/` (pytest: API contract, SQL, ML, governance, infra drift); `e2e/` (Playwright browser tests) | 58 unit/API tests · 8 live-Trino integration tests · 4 browser tests |
-| **Tested ML API with CI/CD** | `src/aiqf/api/` (FastAPI); `.github/workflows/` | lint → tests → **model release gate** → container + Playwright → Trino integration |
+| **Working automated QA project** | `tests/` (pytest: API contract, SQL, ML, fairness, security, governance, infra drift); `e2e/` (Playwright); `scripts/check_*.py` | 78 unit/API tests · 14 live-Trino integration tests · 4 browser tests · Superset and Airflow integration checks |
+| **Tested ML API with CI/CD** | `src/aiqf/api/` (FastAPI); `.github/workflows/` | lint → tests → **model release gate (incl. fairness)** → container + Playwright → Trino on MinIO and SeaweedFS → Superset / Airflow |
 | **Enterprise AI architecture diagram** | [`docs/architecture.svg`](docs/architecture.svg) | Every box maps to code in this repo |
-| **AI governance & risk assessment** | [`docs/governance/ai-risk-assessment.md`](docs/governance/ai-risk-assessment.md) | NIST AI RMF structure; risk register with controls linked to code and tests; honest gaps |
+| **AI governance & risk assessment** | [`docs/governance/ai-risk-assessment.md`](docs/governance/ai-risk-assessment.md), [`fairness-evaluation.md`](docs/governance/fairness-evaluation.md) | NIST AI RMF structure; risk register with controls linked to code and tests; fairness method and limits; honest gaps |
 | **Executive dashboard** | `reports/executive_dashboard.html`, served at `/dashboard` | Outcomes, risks and controls computed by SQL over the federated catalogs |
 | **Decision pathways & implementation roadmaps** | `config/pathways.toml` (policy), `src/aiqf/resolution.py`, `reports/executive_brief.md`, `/v1/issues`, `/v1/roadmap` | Every finding becomes a governed issue with a determined pathway, closure authority, SLAs, recommended decisions with evidence, and a dated contain → correct → prevent → assure roadmap ([pathway flowcharts](docs/governance/decision-pathways.md)) |
 
@@ -48,6 +48,17 @@ Decisions are recorded in the review console (`/review`) or through `POST /v1/is
 - the roadmap section of the dashboard
 - `reports/executive_brief.md`: decisions required, milestones by horizon, and the pathway for each issue with its rationale
 - `lake.quality.resolution_roadmap`, queryable from Trino and Superset
+
+## What the evidence shows, and what it does not
+
+Three distinctions are kept explicit throughout the code, tests and documentation:
+
+1. **SeaweedFS is not MinIO.** The object-storage tests run against **both**, as separate CI jobs and separate evidence artifacts. A pass on one says nothing about the other. MinIO is built from its pinned upstream source release (`infra/minio/Dockerfile`), because no freely pullable MinIO image exists any more: the pinned quay.io tag returned 401 in CI, and the Docker Hub repository is gone.
+2. **SQL parity is not engine equivalence.** `test_same_results_as_local_engine` shows that Trino and the DuckDB stand-in return the same results for *the platform's quality queries, on this data, with this configuration*. It does not show that the engines are interchangeable. Differences the queries deliberately avoid include implicit type coercion, NULL ordering, integer division, timestamp precision and approximate aggregates.
+3. **Drift detection is not model degradation.** Input distribution shift (PSI) and performance degradation (AUC on labelled outcomes) are separate signals with separate consequences:
+   - A shift alone has status *investigate* and opens a watch-level issue.
+   - Degradation needs statistical evidence: the AUC confidence bound below the gate, or a persistent breach.
+   - On the synthetic estate all three scenarios shift, but only healthcare also degrades, and a test asserts exactly that.
 
 ## How it works
 
@@ -82,36 +93,48 @@ Tests assert that every one of these is detected.
 
 ## Quick start
 
-**Local, no Docker (about 5 seconds):**
+**Local, no Docker (about 10 seconds):**
 
 ```bash
 pip install -e ".[dev]"
-aiqf build          # data → gated models → scoring → quality checks → human-review queue → evidence → dashboard
-pytest              # 31 tests
-aiqf serve          # http://localhost:8000/docs · /review · /dashboard
+aiqf init-secrets   # generates every credential; nothing ships with a default
+aiqf build          # data → gated models (incl. fairness) → scoring → quality → oversight → evidence → dashboard
+pytest              # 78 tests
+make serve          # API on 127.0.0.1:8000 with the generated hashed keys: /docs · /review · /dashboard
 ```
 
-**Full stack (PostgreSQL + object storage + 2-node Trino + API):**
+**Full stack (PostgreSQL, MinIO built from source, 2-node Trino with TLS and auth, API):**
 
 ```bash
-make up                         # or: make up-seaweedfs (if your registry cannot pull MinIO)
+make up                         # or: make up-seaweedfs for the alternative S3 store (not MinIO)
 make quality-trino              # every quality check, executed by Trino across both sources
-make test-trino                 # federation parity, pushdown, masking, RBAC, resource groups
-docker compose exec trino trino --user qa_engineer < sql/trino/02_showcase_queries.sql
+make test-trino                 # federation, parity, pushdown, masking, auth, Parquet I/O, resource groups
 make e2e                        # Playwright against the API container
 ```
 
-Optional profiles: `--profile bi` (Apache Superset on Trino) and `--profile orchestration` (Apache Airflow running `airflow/dags/aiqf_quality_pipeline.py`).
+Optional profiles: `--profile bi` (Apache Superset; checked by `scripts/check_superset.py`) and `--profile orchestration` (Apache Airflow; checked by `scripts/check_airflow_log.py`).
 
-**Try the governed API:**
+**Try the governed API** (keys come from `secrets/api_keys.local.json`; the server stores only hashes):
 
 ```bash
-curl -s localhost:8000/v1/healthcare/predict -H 'X-API-Key: demo-analyst' -H 'Content-Type: application/json' -d '{"records":[{"entity_id":"E1","age":88,"length_of_stay":21,"prior_admissions_12m":6,"comorbidity_index":9,"medication_count":22,"followup_scheduled":0,"discharge_disposition":"skilled_nursing"}]}'
+KEY() { python3 -c "import json;print(json.load(open('secrets/api_keys.local.json'))['$1']['key'])"; }
+curl -s localhost:8000/v1/healthcare/predict -H "X-API-Key: $(KEY analyst)" -H 'Content-Type: application/json' -d '{"records":[{"entity_id":"E1","age":88,"length_of_stay":21,"prior_admissions_12m":6,"comorbidity_index":9,"medication_count":22,"followup_scheduled":0,"discharge_disposition":"skilled_nursing"}]}'
 # → "decision": "pending_human_review", "approval_request_id": "apr-…"
-curl -s localhost:8000/v1/roadmap/brief -H 'X-API-Key: demo-executive'   # executive brief (Markdown)
-# Open http://localhost:8000/review, add a rationale, approve. Then:
-curl -s localhost:8000/v1/audit/verify -H 'X-API-Key: demo-auditor'
+curl -s localhost:8000/v1/roadmap/brief -H "X-API-Key: $(KEY executive)"    # executive brief (Markdown)
+curl -s localhost:8000/v1/audit/verify  -H "X-API-Key: $(KEY auditor)"
 ```
+
+## Security model
+
+| Layer | Control | Verified by |
+|---|---|---|
+| Credentials | `aiqf init-secrets` generates every password, key and secret. No defaults exist, and Compose refuses to start without them | `docker compose config` fails without `.env` |
+| API | Hashed keys (`AIQF_API_KEYS_FILE`), expiry, role validation. The service **refuses to start without keys**. Demo keys exist only under an explicit `AIQF_AUTH_MODE=demo` and are reported on `/health` | `tests/test_security.py`; CI checks the container fails closed and rejects `demo-analyst` |
+| Trino | TLS on 8443 with a private CA-signed certificate; bcrypt password file; shared secret between nodes. Plain HTTP is not published | `test_wrong_password_is_rejected`, `test_certificate_from_another_ca_is_refused`, `test_plaintext_http_is_not_exposed` |
+| Data access | Default-deny rules, column masks, restricted demographic attributes, read-only PostgreSQL role | `test_access_denied_outside_role`, `test_evaluation_attributes_are_restricted` |
+| Network | Every published port binds to 127.0.0.1 | `docker-compose.yml` |
+
+Still demo-grade, and listed as gaps in the risk assessment: a single-host secrets directory instead of a secrets manager, a private CA instead of organisational PKI, and API keys instead of SSO/OIDC.
 
 ## Trino capabilities demonstrated
 
@@ -121,7 +144,7 @@ curl -s localhost:8000/v1/audit/verify -H 'X-API-Key: demo-auditor'
 | Connector architecture | `postgresql` and `hive` (native S3, file metastore) catalogs; one file per extra source | `infra/trino/etc/catalog/` |
 | Distributed processing | Coordinator plus worker, distributed join fragments | `test_cluster_has_coordinator_and_worker` |
 | Query optimisation | Predicate and projection pushdown, `ANALYZE` statistics, join distribution | `test_filter_is_pushed_down_to_postgres` |
-| Security controls | Default-deny file-based access control, column masks, env-injected secrets, read-only DB role | `test_column_masking_for_executives`, `test_access_denied_outside_role` |
+| Security controls | TLS + password authentication, shared node secret, default-deny access control, column masks, env-injected secrets, read-only DB role | `test_wrong_password_is_rejected`, `test_column_masking_for_executives`, `test_access_denied_outside_role` |
 | Production monitoring | `system.runtime.*`, resource groups by source and user, `aiqf monitor-trino` | `test_resource_groups_route_by_source` |
 
 Details: [`docs/trino-runbook.md`](docs/trino-runbook.md). SQL skills on show (joins, CTEs, window functions, named windows, subqueries, anti-joins, aggregations): [`src/aiqf/quality.py`](src/aiqf/quality.py) and [`sql/trino/02_showcase_queries.sql`](sql/trino/02_showcase_queries.sql).
@@ -135,8 +158,10 @@ src/aiqf/
   scenarios.py                the three industry scenarios and their data contracts
   datagen.py                  synthetic enterprise estate with planted defects
   backend.py                  TrinoBackend / LocalBackend (same catalogs, same SQL)
-  quality.py                  data-quality, anomaly, recurring-defect and model-deterioration SQL
-  ml.py                       training on validated data, release gate, PSI, model cards, monitoring
+  quality.py                  data quality, anomaly, recurring-defect, degradation vs. distribution-shift, fairness SQL
+  ml.py                       training on validated data, release gate, PSI, AUC intervals, model cards, monitoring
+  fairness.py                 group fairness metrics with corrected bootstrap intervals and minimum group sizes
+  security.py · bootstrap.py  hashed API keys (fail closed) · generation of every stack credential
   governance/ledger.py        append-only hash-chained audit ledger + approval workflow (SoD)
   governance/evidence.py      per-scenario regulatory evidence packs
   api/app.py                  governed FastAPI service; static/review.html, static/dashboard.html
@@ -144,11 +169,13 @@ src/aiqf/
   resolution.py               finding → pathway determination, issue lifecycle, roadmap scheduling, executive brief
   pipeline.py · cli.py        orchestration used by the CLI, CI and Airflow
   infra.py · objectstore.py   generated DDL; dependency-free SigV4 uploader for any S3 store
-infra/trino/                  coordinator/worker config, catalogs, rules.json, resource groups
+infra/trino/                  coordinator/worker config (TLS, auth), catalogs, rules.json, resource groups, cert script
+infra/minio/                  MinIO built from its pinned source release
+infra/superset/ · airflow/    Superset start-up + Trino registration · Airflow image
 infra/postgres/               roles + generated tables
 sql/trino/                    generated lake DDL + showcase queries
 airflow/dags/                 daily governed-data DAG
-tests/ · e2e/                 pytest suites · Playwright browser tests
+tests/ · e2e/ · scripts/      pytest suites · Playwright browser tests · Superset / Airflow integration checks
 docs/                         architecture, governance & risk assessment, Trino runbook, Superset
 ```
 
