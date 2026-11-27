@@ -63,7 +63,6 @@ class Finding:
 
 def extract_findings(quality: pd.DataFrame, details: dict, cards: dict | None = None) -> list[Finding]:
     """Turn raw quality output into business findings (one per thing that needs resolving)."""
-    gate = policies()["model_gate"]
     out: list[Finding] = []
     for key, d in details.items():
         sc = SCENARIOS[key]
@@ -85,41 +84,46 @@ def extract_findings(quality: pd.DataFrame, details: dict, cards: dict | None = 
                     },
                 )
             )
-        alerts = d.get("model_alerts", pd.DataFrame())
-        if len(alerts):
-            perf = alerts[alerts.reason != "drift"]
-            drifted = alerts[alerts.psi > gate["max_feature_psi"]]
-            if len(perf):
-                out.append(
-                    Finding(
-                        key,
-                        "model_deterioration",
-                        f"{key}-model",
-                        f"{sc.title} model below performance baseline in {len(perf)} week(s)",
-                        {
-                            "weeks_breached": len(perf),
-                            "min_auc": float(perf.auc.min()),
-                            "below_gate": bool((perf.reason == "auc_below_gate").any()),
-                            "coincident_drift": bool(len(drifted)),
-                            "model_version": str(perf.model_version.iloc[0]),
-                        },
-                    )
+        perf = d.get("performance_alerts", pd.DataFrame())
+        shift = d.get("distribution_shift", pd.DataFrame())
+        # Shift and degradation are separate findings. They are linked only when they coincide in time:
+        # a shift during weeks of evidenced degradation points to the data as the likely cause.
+        perf_weeks = {str(x)[:10] for x in perf.window_start} if len(perf) else set()
+        shift_weeks = {str(x)[:10] for x in shift.window_start} if len(shift) else set()
+        coincident = bool(perf_weeks & shift_weeks)
+        if len(perf):
+            out.append(
+                Finding(
+                    key,
+                    "model_deterioration",
+                    f"{key}-model",
+                    f"{sc.title} model: performance degradation evidenced in {len(perf)} week(s)",
+                    {
+                        "weeks_breached": len(perf),
+                        "min_auc": float(perf.auc.min()),
+                        "below_gate": bool(perf.reason.isin(["confidently_below_gate", "persistently_below_gate"]).any()),
+                        "reasons": sorted(set(perf.reason)),
+                        "coincident_drift": coincident,
+                        "model_version": str(perf.model_version.iloc[0]),
+                    },
                 )
-            if len(drifted):
-                out.append(
-                    Finding(
-                        key,
-                        "input_drift",
-                        sc.drift_feature,
-                        f"{sc.title}: input drift on {sc.drift_feature} for {len(drifted)} week(s)",
-                        {
-                            "feature": sc.drift_feature,
-                            "weeks": len(drifted),
-                            "max_psi": float(drifted.psi.max()),
-                            "since": str(drifted.window_start.min())[:10],
-                        },
-                    )
+            )
+        if len(shift):
+            out.append(
+                Finding(
+                    key,
+                    "input_drift",
+                    sc.drift_feature,
+                    f"{sc.title}: input distribution shift on {sc.drift_feature} for {len(shift)} week(s) - investigate",
+                    {
+                        "feature": sc.drift_feature,
+                        "weeks": len(shift),
+                        "max_psi": float(shift.psi.max()),
+                        "since": str(shift.window_start.min())[:10],
+                        "coincides_with_degradation": coincident,
+                    },
                 )
+            )
         anomalies = d.get("volume_anomalies", pd.DataFrame())
         if len(anomalies):
             out.append(
@@ -235,7 +239,11 @@ def determine(f: Finding, all_findings: list[Finding] | None = None) -> Determin
                 "rationale": "No input drift detected - the outcome relationship has likely changed; retrain.",
             }
     elif f.finding_type == "input_drift":
-        severity = "serious"
+        # A shift alone is an investigation (watch); it is serious only when outcome data show degradation too.
+        severity = "serious" if ev.get("coincides_with_degradation") else "watch"
+        why.append("Distribution shift is not by itself evidence of model failure; "
+                   + ("it coincides with evidenced performance degradation." if severity == "serious"
+                      else "no performance degradation has been evidenced on labelled outcomes."))
         why.append(f"PSI {ev['max_psi']:.2f} on {ev['feature']} for {ev['weeks']} week(s) since {ev['since']}.")
         step = ev["max_psi"] > 1.0
         rec["reconcile"] = {

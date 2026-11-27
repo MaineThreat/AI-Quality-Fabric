@@ -40,3 +40,9 @@ def test_model_cards_are_complete_and_gated(platform):
         assert card["regulatory_refs"] and card["intended_use"] and card["out_of_scope"]
         # time-based split: no training data after the holdout starts
         assert card["training_window"][1] < card["holdout_window"][0]
+
+
+def test_auc_standard_error_shrinks_with_sample_size():
+    small, large = ml.auc_standard_error(0.75, 10, 90), ml.auc_standard_error(0.75, 100, 900)
+    assert 0 < large < small < 0.1
+    assert np.isnan(ml.auc_standard_error(0.75, 0, 100))

@@ -151,13 +151,13 @@ flowchart LR
 | Independent validation + shadow run (2 weeks) | Assure & close | Model Validation | 14 | Does the shadow run confirm performance on live data? | `confirmed` → signoff<br>`rejected` → remediate |
 | Redeployment / closure sign-off | Assure & close | closure authority | 2 | Approve redeployment and close the review? | `close` → resolved<br>`accept_risk` → accepted_risk |
 
-## Upstream data change reconciliation
+## Data distribution shift investigation
 
 Finding: `input_drift` · Scenarios: healthcare, finance, manufacturing
 
 ```mermaid
 flowchart LR
-  contain["Contain: Freeze model refresh on affected feature<br/><i>Data Owner · 1d</i>"]
+  contain["Contain: Investigate the shift; hold automated retraining<br/><i>Data Owner · 1d</i>"]
   reconcile["Correct: Source reconciliation with the system owner<br/><i>Data Owner · 7d</i>"]
   contract["Prevent recurrence: Update data contract + drift alert<br/><i>Data Platform · 5d</i>"]
   signoff["Assure & close: Closure sign-off<br/><i>closure authority · 2d</i>"]
@@ -171,7 +171,7 @@ flowchart LR
 
 | Stage | Phase | Owner | Days | Decision | Options → next |
 |---|---|---|---|---|---|
-| Freeze model refresh on affected feature | Contain | Data Owner | 1 | Freeze automated retraining until the source is reconciled? | `freeze` → reconcile |
+| Investigate the shift; hold automated retraining | Contain | Data Owner | 1 | Hold automated retraining on the shifted feature while the shift is investigated? | `freeze` → reconcile |
 | Source reconciliation with the system owner | Correct | Data Owner | 7 | Is the new distribution a defect or a legitimate definition change? | `fix_upstream` → contract<br>`accept_new_baseline` → contract |
 | Update data contract + drift alert | Prevent recurrence | Data Platform | 5 | Is the data contract versioned and the drift alert active? | `done` → signoff |
 | Closure sign-off | Assure & close | closure authority | 2 | Close the reconciliation? | `close` → resolved |

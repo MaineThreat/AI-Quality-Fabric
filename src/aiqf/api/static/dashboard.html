@@ -150,14 +150,14 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
   <section class="grid two">
     <div class="card">
       <h2>Model discrimination by week</h2>
-      <p class="sub">Holdout-to-production AUC; release gate at 0.70</p>
+      <p class="sub">Weekly AUC on labelled outcomes; gate 0.70. Degradation needs the confidence bound below it or two consecutive weeks</p>
       <div class="legend" id="lg-auc"></div>
       <div class="chart-wrap" id="ch-auc"></div>
       <details><summary>Table view</summary><div class="scroll" id="tb-auc"></div></details>
     </div>
     <div class="card">
-      <h2>Input drift on the monitored feature</h2>
-      <p class="sub">Population Stability Index vs. training window; action threshold 0.25</p>
+      <h2>Input distribution shift on the monitored feature</h2>
+      <p class="sub">Population Stability Index vs. training window; above 0.25 triggers an investigation, not a failure verdict</p>
       <div class="legend" id="lg-psi"></div>
       <div class="chart-wrap" id="ch-psi"></div>
       <details><summary>Table view</summary><div class="scroll" id="tb-psi"></div></details>
@@ -212,12 +212,16 @@ function render() {
   // ---- headline tiles
   const sum = (f) => SC.reduce((a, k) => a + S[k][f], 0);
   const latest = {}; for (const e of K.evals) latest[e.scenario] = e;
-  const inGate = SC.filter((k) => latest[k] && latest[k].auc >= 0.70 && latest[k].psi_drift_feature <= 0.25).length;
-  const dqPass = K.dq.reduce((a, r) => a + r.passed, 0), dqAll = K.dq.reduce((a, r) => a + r.checks, 0);
+  // Performance and distribution shift are reported separately: a shift is a prompt to investigate,
+  // not evidence that the model is failing.
+  const degraded = SC.filter((k) => S[k].performance_alerts.length > 0).length;
+  const shifted = SC.filter((k) => S[k].shift_alerts.length > 0).length;
+  const dqCtl = K.dq.filter((r) => r.dimension !== "distribution_shift");
+  const dqPass = dqCtl.reduce((a, r) => a + r.passed, 0), dqAll = dqCtl.reduce((a, r) => a + r.checks, 0);
   const tiles = [
     ["Adverse events caught by AI-assisted review", pct(sum("events_caught"), sum("events")), `${fmt(sum("events_caught"))} of ${fmt(sum("events"))} in the production window`],
     ["Cases routed to review or inspection", pct(sum("routed"), sum("scored")), `${fmt(sum("scored") - sum("routed"))} of ${fmt(sum("scored"))} cleared without manual work`],
-    ["Data quality checks passing", pct(dqPass, dqAll), `${dqPass} of ${dqAll} checks, latest run`],
+    ["Data quality controls passing", pct(dqPass, dqAll), `${dqPass} of ${dqAll} controls, latest run`],
     ["Models within gate this week", `${inGate} / ${SC.length}`, "AUC ≥ 0.70 and drift PSI ≤ 0.25"],
     ["Human decisions pending", fmt(sum("pending_reviews")), `${fmt(sum("decided_reviews"))} decided, ${fmt(sum("overrides"))} model overrides`],
   ];
@@ -226,8 +230,10 @@ function render() {
   // ---- scenario cards
   $("scenarios").innerHTML = SC.map((k) => {
     const s = S[k], L = latest[k] || {};
-    const auc = L.auc >= 0.70 ? status("good", L.auc.toFixed(2)) : status("critical", (L.auc ?? 0).toFixed(2) + " below gate");
-    const psi = L.psi_drift_feature > 0.25 ? status("serious", L.psi_drift_feature.toFixed(2) + " shifted") : status("good", (L.psi_drift_feature ?? 0).toFixed(2));
+    const lo = (L.auc ?? 0) - 1.96 * (L.auc_se ?? 0), hi = (L.auc ?? 0) + 1.96 * (L.auc_se ?? 0);
+    const ci = `${(L.auc ?? 0).toFixed(2)} (95% CI ${lo.toFixed(2)}\u2013${Math.min(hi, 1).toFixed(2)})`;
+    const auc = s.performance_alerts.length ? status("critical", ci + " \u00b7 degraded") : status("good", ci);
+    const psi = L.psi_drift_feature > 0.25 ? status("warn", L.psi_drift_feature.toFixed(2) + " \u00b7 investigate") : status("good", (L.psi_drift_feature ?? 0).toFixed(2));
     const rec = s.recurring.length ? status("warn", s.recurring.map((r) => r.unit_id).join(", ")) : status("good", "none");
     return `<article class="card" data-scenario="${k}">
       <div class="scen-head"><span class="swatch" style="background:${COLOR[k]}"></span><h2>${esc(s.title)}</h2><span class="pill">${esc(s.risk_tier)} risk</span></div>
@@ -236,7 +242,7 @@ function render() {
         <dt>Release gate (${esc(s.model_version.split("-").slice(1, 2))})</dt><dd>${s.gate_passed ? status("good", "passed") : status("critical", "blocked")}</dd>
         <dt>Holdout AUC</dt><dd>${s.holdout_auc.toFixed(2)}</dd>
         <dt>Latest weekly AUC</dt><dd>${auc}</dd>
-        <dt>Drift PSI &middot; ${esc(L.drift_feature || "")}</dt><dd>${psi}</dd>
+        <dt>Input shift (PSI) &middot; ${esc(L.drift_feature || "")}</dt><dd>${psi}</dd>
         <dt>Events caught</dt><dd>${pct(s.events_caught, s.events)} <span class="muted">(${s.events_caught}/${s.events})</span></dd>
         <dt>Reviews pending / decided</dt><dd>${s.pending_reviews} / ${s.decided_reviews}</dd>
         <dt>Recurring ${esc(s.unit_label.toLowerCase())} issues</dt><dd>${rec}</dd>
@@ -256,6 +262,7 @@ function render() {
   // ---- DQ matrix
   const dims = [...new Set(K.dq.map((r) => r.dimension))];
   const cell = (k, d) => { const r = K.dq.find((x) => x.scenario === k && x.dimension === d); if (!r) return "<td class='num muted'>-</td>";
+    if (r.investigate) return `<td class="num">${status("warn", "investigate")}</td>`;
     const lvl = r.passed === r.checks ? "good" : "critical"; return `<td class="num">${status(lvl, r.passed + "/" + r.checks)}</td>`; };
   $("dq").innerHTML = `<table><thead><tr><th>Scenario</th>${dims.map((d) => `<th class="num">${esc(d.replace("_", " "))}</th>`).join("")}</tr></thead>
     <tbody>${SC.map((k) => `<tr><td>${SHORT[k]}</td>${dims.map((d) => cell(k, d)).join("")}</tr>`).join("")}</tbody></table>`;
@@ -265,10 +272,9 @@ function render() {
   for (const k of SC) {
     const s = S[k];
     for (const r of s.recurring) risks.push(["serious", `${SHORT[k]}: ${r.unit_id} ${s.unit_label.toLowerCase()} event rate ${(r.rate_4w * 100).toFixed(0)}% vs ${(r.baseline_rate * 100).toFixed(0)}% baseline`, `Rolling 4 weeks, ${r.events_4w} events in ${r.n_4w}. Accountable owner: ${r.accountable_owner || "unassigned"}. Recommend corrective action (CAPA / 8D).`]);
-    const drifted = s.model_alerts.filter((a) => a.reason === "drift");
-    if (drifted.length) risks.push(["serious", `${SHORT[k]}: input drift on ${(latest[k] || {}).drift_feature} for ${drifted.length} week(s)`, "Upstream measurement change suspected. Hold model refresh until the source is reconciled; keep human review in place."]);
-    const deg = s.model_alerts.filter((a) => a.reason !== "drift");
-    if (deg.length) risks.push(["critical", `${SHORT[k]}: model performance below baseline in ${deg.length} week(s)`, `Lowest weekly AUC ${Math.min(...deg.map((a) => a.auc)).toFixed(2)}. Trigger model risk review; recalibrate or retrain on validated data.`]);
+    const deg = s.performance_alerts;
+    if (deg.length) risks.push(["critical", `${SHORT[k]}: model performance degradation evidenced in ${deg.length} week(s)`, `Lowest weekly AUC ${Math.min(...deg.map((a) => a.auc)).toFixed(2)} on labelled outcomes (confidence-bound or persistent breach). Trigger model risk review.`]);
+    if (s.shift_alerts.length) risks.push(["warn", `${SHORT[k]}: input distribution shift on ${(latest[k] || {}).drift_feature} for ${s.shift_alerts.length} week(s)`, deg.length ? "Coincides with evidenced degradation: reconcile the source before any retraining." : "Investigate the source. A shift alone does not show the model is failing; no degradation evidenced on labelled outcomes."]);
     if (s.volume_anomalies.length) risks.push(["warn", `${SHORT[k]}: ingestion volume anomaly on ${s.volume_anomalies.map((a) => a.day.slice(0, 10)).join(", ")}`, `z-score ${s.volume_anomalies.map((a) => a.z_score).join(", ")} against the trailing 28 days. Likely replayed batch; confirm with the data owner.`]);
   }
   const fails = K.dq.filter((r) => r.passed < r.checks);

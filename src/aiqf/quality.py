@@ -22,12 +22,13 @@ from aiqf.scenarios import SCENARIOS, Scenario, policies
 class CheckResult:
     run_id: str
     scenario: str
-    dimension: str  # completeness | validity | uniqueness | consistency | anomaly | recurring_defect | model
+    dimension: str  # completeness | validity | uniqueness | consistency | anomaly | recurring_defect |
+    #                 model_performance | distribution_shift
     check_name: str
     rows_checked: int
     failed_rows: int
     threshold: float
-    status: str  # pass | fail
+    status: str  # pass | fail | investigate (distribution shift: needs a human look, not a failed control)
     detail: str
     executed_at: datetime
 
@@ -128,23 +129,43 @@ WHERE r.recency = 1 AND r.events_4w >= 3 AND CAST(r.events_4w AS DOUBLE) / r.n_4
 ORDER BY rate_4w DESC"""
 
 
-def model_deterioration_sql(sc: Scenario, min_auc: float, max_psi: float) -> str:
-    """Monitoring windows that breach the gate or lose > 0.05 AUC vs. the first window (LAG/FIRST_VALUE)."""
+def performance_degradation_sql(sc: Scenario, min_auc: float, z: float = 1.96) -> str:
+    """Model PERFORMANCE degradation, judged only on labelled outcomes and with statistical evidence.
+
+    A weekly window is flagged when
+      * confidently below the gate: the upper confidence bound of its AUC is below the gate, or
+      * persistently below the gate: this and the previous window are both below the gate, or
+      * confidently below baseline: more than 0.05 below the first production window AND its upper
+        bound is below that baseline.
+    Input distribution shift is deliberately NOT a criterion here - see distribution_shift_sql."""
     return f"""
 WITH w AS (
-  SELECT window_start, model_version, auc, brier, psi_drift_feature, positive_rate, mean_score,
+  SELECT window_start, model_version, rows, n_events, auc, auc_se, brier,
+         auc + {z} * auc_se                                                      AS auc_upper,
          FIRST_VALUE(auc) OVER (PARTITION BY model_version ORDER BY window_start) AS baseline_auc,
          LAG(auc)         OVER (PARTITION BY model_version ORDER BY window_start) AS prev_auc
   FROM lake.quality.model_evaluations
   WHERE scenario = '{sc.key}'
 )
-SELECT window_start, model_version, ROUND(auc, 3) AS auc, ROUND(baseline_auc, 3) AS baseline_auc,
-       ROUND(psi_drift_feature, 3) AS psi, ROUND(brier, 3) AS brier,
-       CASE WHEN auc < {min_auc} THEN 'auc_below_gate'
-            WHEN baseline_auc - auc > 0.05 THEN 'auc_degraded'
-            ELSE 'drift' END AS reason
+SELECT window_start, model_version, rows, n_events, ROUND(auc, 3) AS auc, ROUND(auc_upper, 3) AS auc_upper,
+       ROUND(baseline_auc, 3) AS baseline_auc, ROUND(brier, 3) AS brier,
+       CASE WHEN auc_upper < {min_auc} THEN 'confidently_below_gate'
+            WHEN auc < {min_auc} AND prev_auc < {min_auc} THEN 'persistently_below_gate'
+            ELSE 'confidently_below_baseline' END AS reason
 FROM w
-WHERE auc < {min_auc} OR baseline_auc - auc > 0.05 OR psi_drift_feature > {max_psi}
+WHERE auc_upper < {min_auc}
+   OR (auc < {min_auc} AND prev_auc < {min_auc})
+   OR (baseline_auc - auc > 0.05 AND auc_upper < baseline_auc)
+ORDER BY window_start"""
+
+
+def distribution_shift_sql(sc: Scenario, max_psi: float) -> str:
+    """Input DISTRIBUTION shift (PSI vs. the training window). A shift warrants investigation; it is not by
+    itself evidence that the model is failing - outcomes may not have changed, or may not be labelled yet."""
+    return f"""
+SELECT window_start, model_version, drift_feature, ROUND(psi_drift_feature, 3) AS psi, rows
+FROM lake.quality.model_evaluations
+WHERE scenario = '{sc.key}' AND psi_drift_feature > {max_psi}
 ORDER BY window_start"""
 
 
@@ -208,9 +229,16 @@ def run_checks(backend: Backend, run_id: str, scenarios: list[str] | None = None
             add(sc, "consistency", "prediction_entity_exists [federated pg x lake]", p["total_rows"],
                 p["orphan_rows"] or 0, dq["max_orphan_rate"])
             d["orphan_predictions"] = backend.query(orphan_sample_sql(sc)) if (p["orphan_rows"] or 0) else pd.DataFrame()
-            d["model_alerts"] = backend.query(model_deterioration_sql(sc, gate["min_auc"], gate["max_feature_psi"]))
-            add(sc, "model", "monitoring_windows_within_gate", 1, int(len(d["model_alerts"]) > 0), 0.0,
-                f"{len(d['model_alerts'])} window(s) breached")
+            d["performance_alerts"] = backend.query(performance_degradation_sql(sc, gate["min_auc"]))
+            add(sc, "model_performance", "auc_degradation_with_statistical_evidence", 1,
+                int(len(d["performance_alerts"]) > 0), 0.0, f"{len(d['performance_alerts'])} window(s) degraded")
+            d["distribution_shift"] = backend.query(distribution_shift_sql(sc, gate["max_feature_psi"]))
+            shifted = len(d["distribution_shift"])
+            # Shift is reported as 'investigate', never as a failed control.
+            results.append(CheckResult(run_id, sc.key, "distribution_shift", f"psi_{sc.drift_feature}_vs_training",
+                                       1, int(shifted > 0), gate["max_feature_psi"],
+                                       "investigate" if shifted else "pass",
+                                       f"{shifted} window(s) with PSI > {gate['max_feature_psi']}", now))
         details[key] = d
     return results, details
 

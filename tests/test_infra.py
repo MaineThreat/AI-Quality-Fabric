@@ -46,3 +46,14 @@ def test_no_secrets_in_catalog_files():
         for line in f.read_text().splitlines():
             if any(k in line for k in ("password=", "secret-key=", "access-key=")):
                 assert "${ENV:" in line, f"{f.name}: credentials must come from the environment"
+
+
+def test_workflow_and_compose_files_are_valid_yaml():
+    yaml = __import__("yaml")
+    files = [*ROOT.glob(".github/workflows/*.yml"), *ROOT.glob("docker-compose*.yml")]
+    assert len(files) >= 4
+    for f in files:
+        doc = yaml.safe_load(f.read_text())
+        assert isinstance(doc, dict), f
+        if ".github" in str(f):
+            assert "jobs" in doc and all("runs-on" in j for j in doc["jobs"].values()), f

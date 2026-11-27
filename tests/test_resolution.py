@@ -82,6 +82,14 @@ def test_model_diagnosis_recommendation_depends_on_coincident_drift():
     assert rs.determine(md("manufacturing")).recommendations["contain"]["option"] == "raise_threshold"
 
 
+def test_shift_alone_is_a_watch_item_but_serious_when_degradation_coincides():
+    alone = rs.determine(dr())
+    assert alone.severity == "watch" and any("not by itself evidence" in w for w in alone.rationale)
+    ev = {"feature": "f", "weeks": 3, "max_psi": 2.0, "since": "2026-10-01", "coincides_with_degradation": True}
+    linked = rs.Finding("finance", "input_drift", "f", "drift", ev)
+    assert rs.determine(linked).severity == "serious"
+
+
 def test_drift_and_integrity_recommendations():
     assert rs.determine(dr(psi=2.0)).recommendations["reconcile"]["option"] == "fix_upstream"
     assert rs.determine(dr(psi=0.4)).recommendations["reconcile"]["option"] == "accept_new_baseline"
@@ -155,7 +163,7 @@ def test_roadmap_schedule_overdue_and_dependencies(reg):
     as_of = date(2026, 11, 20)
     rm = rs.build_roadmap(reg, as_of)
     model = next(r for r in rm["issues"] if r["pathway"].startswith("Model risk"))
-    drift = next(r for r in rm["issues"] if r["pathway"].startswith("Upstream"))
+    drift = next(r for r in rm["issues"] if r["pathway"].startswith("Data distribution shift"))
     cur = model["items"][0]
     assert cur["state"] == "current" and cur["end"] == as_of + timedelta(days=1)
     assert model["next_decision"]["overdue_days"] == (as_of - (t0.date() + timedelta(days=1))).days

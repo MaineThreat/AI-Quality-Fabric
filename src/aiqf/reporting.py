@@ -38,14 +38,15 @@ WHERE p.scenario = '{key}' AND r.{sc.date_col} >= DATE '{since}'"""
 
 DQ_SUMMARY_SQL = """
 SELECT scenario, dimension, COUNT(*) AS checks,
-       SUM(CASE WHEN status = 'pass' THEN 1 ELSE 0 END) AS passed
+       SUM(CASE WHEN status = 'pass' THEN 1 ELSE 0 END) AS passed,
+       SUM(CASE WHEN status = 'investigate' THEN 1 ELSE 0 END) AS investigate
 FROM lake.quality.quality_results
 WHERE run_id = (SELECT MAX(run_id) FROM lake.quality.quality_results)
 GROUP BY scenario, dimension
 ORDER BY scenario, dimension"""
 
 EVAL_SQL = """
-SELECT scenario, CAST(window_start AS VARCHAR) AS window_start, rows, auc, brier, psi_drift_feature, drift_feature
+SELECT scenario, CAST(window_start AS VARCHAR) AS window_start, rows, auc, auc_se, brier, psi_drift_feature, drift_feature
 FROM lake.quality.model_evaluations
 ORDER BY scenario, window_start"""
 
@@ -90,7 +91,8 @@ def compute_kpis(backend: Backend, ledger: Ledger, cards: dict[str, dict], detai
             "overrides": sum(a["status"] == "rejected" for a in decided),
             "recurring": _records(d.get("recurring_defects", pd.DataFrame())),
             "volume_anomalies": _records(d.get("volume_anomalies", pd.DataFrame())),
-            "model_alerts": _records(d.get("model_alerts", pd.DataFrame())),
+            "performance_alerts": _records(d.get("performance_alerts", pd.DataFrame())),
+            "shift_alerts": _records(d.get("distribution_shift", pd.DataFrame())),
         }
     return {
         "generated_at": datetime.now(UTC).replace(tzinfo=None).replace(microsecond=0).isoformat() + "Z",

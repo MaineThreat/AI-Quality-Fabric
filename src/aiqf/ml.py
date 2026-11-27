@@ -58,6 +58,16 @@ def psi(expected: np.ndarray, actual: np.ndarray, bins: int = 10) -> float:
     return float(np.sum((a - e) * np.log(a / e)))
 
 
+def auc_standard_error(auc: float, n_pos: int, n_neg: int) -> float:
+    """Hanley & McNeil (1982) standard error of the AUC. Weekly windows are small, so a point estimate
+    below a threshold is not by itself evidence of degradation; the monitoring rules use this interval."""
+    if n_pos < 1 or n_neg < 1 or np.isnan(auc):
+        return float("nan")
+    q1, q2 = auc / (2 - auc), 2 * auc**2 / (1 + auc)
+    var = (auc * (1 - auc) + (n_pos - 1) * (q1 - auc**2) + (n_neg - 1) * (q2 - auc**2)) / (n_pos * n_neg)
+    return float(np.sqrt(max(var, 0.0)))
+
+
 def build_pipeline(sc: Scenario) -> Pipeline:
     pre = ColumnTransformer([
         ("num", Pipeline([("impute", SimpleImputer(strategy="median")), ("scale", StandardScaler())]),
@@ -209,9 +219,12 @@ def score_and_monitor(df: pd.DataFrame, sc: Scenario, bundle: dict, seed: int = 
         if len(y) < 80 or len(np.unique(y)) < 2:
             continue
         m = _metrics(y, pw, thr)
+        n_events = int(y.sum())
         rows.append({
             "scenario": sc.key, "model_version": card["model_version"], "window_start": w.date(),
-            "rows": len(y), "auc": m["auc"], "brier": round(float(brier_score_loss(
+            "rows": len(y), "n_events": n_events, "auc": m["auc"],
+            "auc_se": round(auc_standard_error(m["auc"], n_events, len(y) - n_events), 4),
+            "brier": round(float(brier_score_loss(
                 y, _prevalence_correct(pw, card["train_prevalence"]))), 4),
             "precision": m["precision"], "recall": m["recall"], "positive_rate": m["positive_rate"],
             "mean_score": round(float(pw.mean()), 4),

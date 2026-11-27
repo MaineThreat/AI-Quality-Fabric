@@ -67,8 +67,42 @@ def test_full_build_finds_injected_problems(platform):
         assert details[key]["recurring_defects"]["unit_id"].str.endswith("-007").any(), key
         days = pd.to_datetime(details[key]["volume_anomalies"]["day"]).dt.date
         assert date(2026, 5, 1) + timedelta(days=120) in set(days), key
-        assert len(details[key]["model_alerts"]) > 0, "drift in last 30 days must be detected"
+        assert len(details[key]["distribution_shift"]) > 0, "the injected measurement shift must be detected"
     fed = frame[(frame.scenario == "finance") & frame.check_name.str.contains("federated")].iloc[0]
     assert fed.failed_rows == 3 and fed.status == "fail"
     nulls = frame[frame.dimension == "completeness"]
     assert (nulls.failed_rows > 0).sum() == 6  # two injected columns per scenario
+
+
+# ---------------------------------------------------------------- drift vs. degradation are distinct signals
+def _evals(tmp_path, rows):
+    datagen.write_parquet(pd.DataFrame(rows), tmp_path / "lake" / "model_evaluations")
+    (tmp_path / "pg").mkdir(exist_ok=True)
+    return LocalBackend(tmp_path)
+
+
+def _w(day, auc, se=0.03, psi=0.05):
+    return {"scenario": "finance", "model_version": "m1", "window_start": date(2026, 9, 1) + timedelta(days=7 * day),
+            "rows": 120, "n_events": 15, "auc": auc, "auc_se": se, "brier": 0.1, "psi_drift_feature": psi,
+            "drift_feature": "device_risk_score"}
+
+
+def test_shift_without_degradation_is_investigation_not_failure(tmp_path):
+    sc = SCENARIOS["finance"]
+    b = _evals(tmp_path, [_w(0, 0.80), _w(1, 0.79, psi=2.0), _w(2, 0.81, psi=2.5)])
+    assert len(b.query(quality.performance_degradation_sql(sc, 0.70))) == 0
+    assert len(b.query(quality.distribution_shift_sql(sc, 0.25))) == 2
+
+
+def test_single_noisy_week_below_gate_is_not_degradation(tmp_path):
+    sc = SCENARIOS["finance"]
+    # 0.66 with SE 0.07: upper bound 0.80 is above both the gate and the baseline; neighbours are fine
+    b = _evals(tmp_path, [_w(0, 0.78), _w(1, 0.66, se=0.07), _w(2, 0.77)])
+    assert len(b.query(quality.performance_degradation_sql(sc, 0.70))) == 0
+
+
+def test_degradation_requires_confidence_bound_or_persistence(tmp_path):
+    sc = SCENARIOS["finance"]
+    b = _evals(tmp_path, [_w(0, 0.80), _w(1, 0.55, se=0.04), _w(2, 0.68, se=0.08), _w(3, 0.67, se=0.08)])
+    flagged = b.query(quality.performance_degradation_sql(sc, 0.70))
+    assert flagged.reason.tolist() == ["confidently_below_gate", "persistently_below_gate", "persistently_below_gate"]

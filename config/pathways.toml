@@ -287,19 +287,19 @@ options = [
 ]
 
 [pathways.data_change_reconciliation]
-title = "Upstream data change reconciliation"
+title = "Data distribution shift investigation"
 finding = "input_drift"
 scenarios = ["healthcare", "finance", "manufacturing"]
 
 [[pathways.data_change_reconciliation.stages]]
 key = "contain"
 phase = "contain"
-name = "Freeze model refresh on affected feature"
+name = "Investigate the shift; hold automated retraining"
 owner = "Data Owner"
 days = 1
-decision = "Freeze automated retraining until the source is reconciled?"
+decision = "Hold automated retraining on the shifted feature while the shift is investigated?"
 options = [
-  { id = "freeze", label = "Freeze retraining and flag the feature in the catalog", next = "reconcile" },
+  { id = "freeze", label = "Hold retraining and flag the feature in the catalog (the model keeps serving)", next = "reconcile" },
 ]
 
 [[pathways.data_change_reconciliation.stages]]
