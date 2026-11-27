@@ -30,6 +30,15 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("render-sql", help="regenerate PostgreSQL init + Trino lake DDL from code and data")
     s = sub.add_parser("serve", help="run the governed model API")
     s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--host", default="127.0.0.1", help="bind address (default loopback; use 0.0.0.0 in a container)")
+    ini = sub.add_parser("init-secrets", help="generate all stack credentials (idempotent; --force rotates)")
+    ini.add_argument("--force", action="store_true")
+    k = sub.add_parser("keys", help="manage hashed API keys")
+    k.add_argument("action", choices=["create", "list"])
+    k.add_argument("--file", default=str(ROOT / "secrets" / "api_keys.json"))
+    k.add_argument("--actor")
+    k.add_argument("--role")
+    k.add_argument("--expires", help="YYYY-MM-DD")
     a = ap.parse_args(argv)
     data, models, reports, ledger_path = Path(a.data), Path(a.models), Path(a.reports), Path(a.ledger)
 
@@ -91,10 +100,32 @@ def main(argv: list[str] | None = None) -> int:
         for p in write_all(data):
             print(f"wrote {p}")
         return 0
+    if a.cmd == "init-secrets":
+        from aiqf.bootstrap import init_secrets
+
+        for p in init_secrets(ROOT, a.force):
+            print(f"wrote {p.relative_to(ROOT)}")
+        return 0
+    if a.cmd == "keys":
+        from aiqf.scenarios import policies
+        from aiqf.security import create_key
+
+        path = Path(a.file)
+        if a.action == "list":
+            for e in json.loads(path.read_text()) if path.exists() else []:
+                print(f"{e['key_id']:<28} {e['role']:<11} {e['actor']:<24} expires={e.get('expires', '-')}")
+            return 0
+        if not (a.actor and a.role):
+            print("--actor and --role are required", file=sys.stderr)
+            return 2
+        key, entry = create_key(path, a.actor, a.role, set(policies()["access"]), a.expires)
+        print(f"created {entry['key_id']} for {a.actor} ({a.role}). Store this key now; it is not saved anywhere:")
+        print(key)
+        return 0
     if a.cmd == "serve":
         import uvicorn
 
-        uvicorn.run("aiqf.api.app:app", host="0.0.0.0", port=a.port)
+        uvicorn.run("aiqf.api.app:create_app", factory=True, host=a.host, port=a.port)
         return 0
     return 1
 

@@ -27,19 +27,10 @@ from aiqf import ml, resolution
 from aiqf.governance.evidence import build_evidence_pack
 from aiqf.governance.ledger import GovernanceError, Ledger
 from aiqf.scenarios import ROOT, SCENARIOS, Scenario, policies, scenario_policy
+from aiqf.security import KeyStore
 
 STATIC = Path(__file__).parent / "static"
 
-DEMO_KEYS = {  # override with AIQF_API_KEYS='{"key": ["actor", "role"], ...}' - never commit real keys
-    "demo-analyst": ["analyst.jones", "analyst"],
-    "demo-service": ["scoring-service", "service"],
-    "demo-reviewer": ["dr.ortiz", "reviewer"],
-    "demo-reviewer-2": ["sqe.patel", "reviewer"],
-    "demo-auditor": ["auditor.kim", "auditor"],
-    "demo-risk-owner": ["sqe.novak", "risk_owner"],
-    "demo-risk-owner-2": ["model.validation.lee", "risk_owner"],
-    "demo-executive": ["cro.adams", "executive"],
-}
 
 
 class Principal(BaseModel):
@@ -73,8 +64,8 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     reports_dir = Path(reports_dir or os.getenv("AIQF_REPORTS_DIR", ROOT / "reports"))
     # Shared with the pipeline so the API serves the same approval queue and issue register.
     ledger_path = ledger_path or os.getenv("AIQF_LEDGER", str(ROOT / "artifacts" / "governance.db"))
-    keys = json.loads(os.getenv("AIQF_API_KEYS", "null")) or DEMO_KEYS
     access = policies()["access"]
+    keystore = KeyStore.from_environment(set(access))  # fails closed: no keys file -> the service does not start
     metrics: Counter = Counter()
 
     @asynccontextmanager
@@ -88,11 +79,11 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
                   description="Risk-tiered scoring with input contracts, human approval and audit evidence.")
 
     def principal(x_api_key: str = Header(default="")) -> Principal:
-        if x_api_key not in keys:
+        entry = keystore.resolve(x_api_key)
+        if entry is None:
             metrics["auth_failures"] += 1
-            raise HTTPException(401, "missing or invalid X-API-Key")
-        actor, role = keys[x_api_key]
-        return Principal(actor=actor, role=role)
+            raise HTTPException(401, "missing, invalid or expired X-API-Key")
+        return Principal(actor=entry.actor, role=entry.role)
 
     def require(action: str):
         def dep(p: Principal = Depends(principal)) -> Principal:
@@ -107,7 +98,8 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         scenario = request.url.path.split("/")[2] if request.url.path.startswith("/v1/") else None
         metrics["input_rejected"] += 1
         errors = [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()][:20]
-        request.app.state.ledger.record(request.headers.get("x-api-key", "anonymous")[:4] + "***", "unknown",
+        who = keystore.resolve(request.headers.get("x-api-key", ""))
+        request.app.state.ledger.record(who.actor if who else "unauthenticated", who.role if who else "none",
                                         "input.rejected", scenario if scenario in SCENARIOS else None,
                                         None, {"errors": errors})
         return JSONResponse(status_code=422, content={"detail": errors, "control": "input_contract"})
@@ -123,7 +115,7 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     # ------------------------------------------------------------------ platform
     @app.get("/health")
     def health():
-        return {"status": "ok"}
+        return {"status": "ok", "auth_mode": keystore.mode}
 
     @app.get("/ready")
     def ready(request: Request):
@@ -284,5 +276,3 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
 
     return app
 
-
-app = create_app()

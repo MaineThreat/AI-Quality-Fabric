@@ -36,7 +36,7 @@ h2 { font-size: 16px; margin: 28px 0 4px; }
   <h1>Human review console</h1>
   <p class="sub">High-risk model outputs wait here for an accountable decision. The requester cannot approve their own request, and every decision needs a rationale.</p>
   <div class="bar">
-    <label>API key <input id="key" value="demo-reviewer" aria-label="API key" size="16"></label>
+    <label>API key <input id="key" type="password" autocomplete="off" placeholder="your API key" aria-label="API key" size="24"></label>
     <select id="scenario" aria-label="Scenario"><option value="">All scenarios</option><option>healthcare</option><option>finance</option><option>manufacturing</option></select>
     <button id="load" class="primary">Load pending</button>
   </div>

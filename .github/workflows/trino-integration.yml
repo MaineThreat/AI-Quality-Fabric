@@ -2,7 +2,6 @@ name: trino-integration
 
 on:
   push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -11,30 +10,49 @@ permissions:
 
 jobs:
   federated:
-    name: Federated SQL, access control and workload management on a live Trino cluster
+    name: Trino on ${{ matrix.objectstore }} (TLS, auth, federation, Parquet I/O)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        objectstore: [minio, seaweedfs]
     env:
-      # SeaweedFS is the S3 store this workflow was verified with; drop the second -f to run against MinIO.
-      COMPOSE: docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.seaweedfs.yml
+      COMPOSE: ${{ matrix.objectstore == 'seaweedfs' && 'docker compose -f docker-compose.yml -f docker-compose.seaweedfs.yml' || 'docker compose' }}
+      TRINO_CA_FILE: secrets/trino/trino.pem
+      TRINO_CREDENTIALS_FILE: secrets/trino_users.local.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip }
       - run: pip install -e ".[dev]"
+      - name: Generate credentials (no defaults exist)
+        run: aiqf init-secrets
       - name: Start PostgreSQL, object storage, Trino coordinator + worker
         run: |
           $COMPOSE build bootstrap
-          $COMPOSE up -d postgres objectstore lake-loader trino trino-worker trino-init
-          for i in $(seq 1 60); do [ "$($COMPOSE ps -a trino-init --format '{{.State}}')" = "exited" ] && break; sleep 5; done
+          $COMPOSE up -d postgres objectstore lake-loader trino-certs trino trino-worker trino-init
+          for i in $(seq 1 90); do [ "$($COMPOSE ps -a trino-init --format '{{.State}}')" = "exited" ] && break; sleep 5; done
           $COMPOSE logs trino-init | tail -5
+          test "$($COMPOSE ps -a trino-init --format '{{.ExitCode}}')" = "0"
+          for i in $(seq 1 30); do $COMPOSE ps trino-worker --format '{{.Status}}' | grep -q '(healthy)' && break; sleep 5; done
+      - name: Record object-store implementation and version
+        run: |
+          mkdir -p evidence
+          $COMPOSE images objectstore | tee evidence/objectstore-image.txt
+          if [ "${{ matrix.objectstore }}" = "minio" ]; then $COMPOSE exec -T objectstore minio --version | tee -a evidence/objectstore-image.txt; fi
       - name: Integration tests
-        run: pytest -m trino -p no:cacheprovider --junitxml=junit-trino.xml
+        run: |
+          set -a; . ./.env; set +a
+          pytest -m trino -p no:cacheprovider --junitxml=evidence/junit-trino-${{ matrix.objectstore }}.xml
       - name: Cluster health report
         if: always()
-        run: aiqf monitor-trino || true
+        run: aiqf monitor-trino | tee evidence/trino-health-${{ matrix.objectstore }}.txt || true
       - if: failure()
-        run: $COMPOSE logs --tail 80
+        run: $COMPOSE logs --tail 120
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: trino-results, path: junit-trino.xml }
+        with:
+          name: trino-evidence-${{ matrix.objectstore }}
+          path: evidence/
+          retention-days: 90

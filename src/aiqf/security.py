@@ -1,0 +1,118 @@
+"""API credentials: hashed keys, fail-closed loading, explicit demo mode.
+
+Production mode (default): keys are read from ``AIQF_API_KEYS_FILE``, a JSON list of entries
+    {"key_id": "...", "sha256": "<hex of the full key>", "actor": "...", "role": "...", "expires": "YYYY-MM-DD"}
+Only hashes are stored; the plaintext key is shown once by ``aiqf keys create``. If the file is
+missing, empty or references an unknown role, the API refuses to start.
+
+Demo mode: ``AIQF_AUTH_MODE=demo`` enables well-known demo keys for local walkthroughs only.
+It must be chosen explicitly and is reported on ``/health``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+DEMO_KEYS = {
+    "demo-analyst": ("analyst.jones", "analyst"),
+    "demo-service": ("scoring-service", "service"),
+    "demo-reviewer": ("dr.ortiz", "reviewer"),
+    "demo-reviewer-2": ("sqe.patel", "reviewer"),
+    "demo-auditor": ("auditor.kim", "auditor"),
+    "demo-risk-owner": ("sqe.novak", "risk_owner"),
+    "demo-risk-owner-2": ("model.validation.lee", "risk_owner"),
+    "demo-executive": ("cro.adams", "executive"),
+}
+
+
+class ConfigurationError(RuntimeError):
+    """Raised at startup when credentials are missing or invalid (fail closed)."""
+
+
+@dataclass(frozen=True)
+class KeyEntry:
+    key_id: str
+    actor: str
+    role: str
+    expires: date | None = None
+
+
+def digest(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def new_key() -> str:
+    return "aiqf_" + secrets.token_urlsafe(32)
+
+
+class KeyStore:
+    def __init__(self, entries: dict[str, KeyEntry], mode: str):
+        self._by_hash = entries
+        self.mode = mode
+
+    def __len__(self) -> int:
+        return len(self._by_hash)
+
+    def resolve(self, presented: str) -> KeyEntry | None:
+        if not presented or len(presented) > 256:
+            return None
+        entry = self._by_hash.get(digest(presented))
+        if entry is None:
+            return None
+        if entry.expires and entry.expires < datetime.now(UTC).date():
+            return None
+        return entry
+
+    @classmethod
+    def from_environment(cls, roles: set[str]) -> KeyStore:
+        mode = os.getenv("AIQF_AUTH_MODE", "keys")
+        if mode == "demo":
+            return cls({digest(k): KeyEntry(f"demo:{k}", a, r) for k, (a, r) in DEMO_KEYS.items()}, "demo")
+        if mode != "keys":
+            raise ConfigurationError(f"AIQF_AUTH_MODE must be 'keys' or 'demo', got '{mode}'")
+        path = os.getenv("AIQF_API_KEYS_FILE")
+        if not path or not Path(path).is_file():
+            raise ConfigurationError(
+                "No API keys configured: set AIQF_API_KEYS_FILE to a hashed key file (see `aiqf keys create`), "
+                "or set AIQF_AUTH_MODE=demo explicitly for a local demonstration."
+            )
+        return cls.from_file(Path(path), roles)
+
+    @classmethod
+    def from_file(cls, path: Path, roles: set[str]) -> KeyStore:
+        raw = json.loads(path.read_text() or "[]")
+        entries: dict[str, KeyEntry] = {}
+        for e in raw:
+            if e.get("role") not in roles:
+                raise ConfigurationError(f"key '{e.get('key_id')}' has unknown role '{e.get('role')}'")
+            h = str(e.get("sha256", ""))
+            if len(h) != 64 or any(c not in "0123456789abcdef" for c in h):
+                raise ConfigurationError(f"key '{e.get('key_id')}' has an invalid sha256 digest")
+            exp = date.fromisoformat(e["expires"]) if e.get("expires") else None
+            entries[h] = KeyEntry(e["key_id"], e["actor"], e["role"], exp)
+        if not entries:
+            raise ConfigurationError(f"{path} contains no API keys")
+        return cls(entries, "keys")
+
+
+def create_key(path: Path, actor: str, role: str, roles: set[str], expires: str | None = None) -> tuple[str, dict]:
+    """Append a hashed entry to the key file and return (plaintext key, entry). The plaintext is not stored."""
+    if role not in roles:
+        raise ConfigurationError(f"unknown role '{role}', expected one of {sorted(roles)}")
+    entries = json.loads(path.read_text() or "[]") if path.exists() else []
+    key = new_key()
+    entry = {"key_id": f"{role}-{secrets.token_hex(4)}", "sha256": digest(key), "actor": actor, "role": role}
+    if expires:
+        date.fromisoformat(expires)
+        entry["expires"] = expires
+    entries.append(entry)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(entries, indent=2))
+    os.chmod(path, 0o640)
+    return key, entry

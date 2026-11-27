@@ -51,9 +51,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e .
+      - name: Generate API keys (hashes mounted into the container; plaintext used only by the tests)
+        run: aiqf init-secrets
       - run: docker build -t aiqf:local .
-      - run: docker run -d --name api -p 8000:8000 aiqf:local
+      - name: Container must refuse to start without credentials (fail closed)
+        run: |
+          docker run -d --name nokeys aiqf:local
+          sleep 8
+          test "$(docker inspect -f '{{.State.Running}}' nokeys)" = "false"
+          docker logs nokeys 2>&1 | grep -q "No API keys configured"
+      - run: |
+          docker run -d --name api -p 127.0.0.1:8000:8000 \
+            -e AIQF_API_KEYS_FILE=/run/secrets/api_keys.json \
+            -v "$PWD/secrets/api_keys.json:/run/secrets/api_keys.json:ro" aiqf:local
       - run: for i in $(seq 1 30); do curl -sf localhost:8000/ready && break; sleep 2; done
+      - name: Demo keys are rejected in production mode
+        run: test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/v1/issues -H 'X-API-Key: demo-analyst')" = "401"
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
       - working-directory: e2e

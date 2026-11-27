@@ -13,3 +13,4 @@ reports/evidence/
 e2e/node_modules/
 e2e/package-lock.json
 e2e/e2e-junit.xml
+secrets/

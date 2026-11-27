@@ -1,4 +1,5 @@
-# Drop-in replacement for MinIO when its image is unavailable in your registry mirror:
+# Alternative S3-compatible store. SeaweedFS is NOT MinIO: results obtained with this override
+# are evidence for S3 compatibility in general, not for MinIO specifically. CI runs both.
 #   docker compose -f docker-compose.yml -f docker-compose.seaweedfs.yml up -d
 services:
   objectstore:

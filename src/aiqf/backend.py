@@ -66,23 +66,59 @@ class LocalBackend:
 
 
 class TrinoBackend:
+    """Trino client. Production settings come from the environment:
+
+    TRINO_HOST / TRINO_PORT / TRINO_HTTP_SCHEME (https)   where the coordinator listens
+    TRINO_CA_FILE                                         PEM used to verify the coordinator's TLS certificate
+    TRINO_CREDENTIALS_FILE                                JSON {user: password} (from `aiqf init-secrets`)
+    TRINO_PASSWORD                                        alternatively, the password for the chosen user
+    """
+
     name = "trino"
 
     def __init__(self, host: str | None = None, port: int | None = None, user: str | None = None,
                  source: str = "aiqf"):
+        import json
+
         import trino
 
+        user = user or os.getenv("TRINO_USER", "pipeline_svc")
+        scheme = os.getenv("TRINO_HTTP_SCHEME", "https")
+        password = os.getenv("TRINO_PASSWORD")
+        creds = os.getenv("TRINO_CREDENTIALS_FILE")
+        if creds and Path(creds).is_file():
+            password = json.loads(Path(creds).read_text()).get(user, password)
+        kwargs = {}
+        if scheme == "https":
+            if not password:
+                raise RuntimeError(f"no Trino password for user '{user}': set TRINO_CREDENTIALS_FILE or TRINO_PASSWORD")
+            kwargs["auth"] = trino.auth.BasicAuthentication(user, password)
+            ca = os.getenv("TRINO_CA_FILE")
+            if ca:
+                # Pin the platform CA. A dedicated session stops REQUESTS_CA_BUNDLE / proxy environment variables
+                # from silently replacing it (requests merges environment settings over session.verify).
+                import requests
+
+                session = requests.Session()
+                session.trust_env = False
+                session.verify = ca
+                kwargs["http_session"] = session
+            # TLS verification is never disabled; without TRINO_CA_FILE the system trust store is used.
         self.conn = trino.dbapi.connect(
             host=host or os.getenv("TRINO_HOST", "localhost"),
-            port=int(port or os.getenv("TRINO_PORT", "8080")),
-            user=user or os.getenv("TRINO_USER", "pipeline_svc"),
+            port=int(port or os.getenv("TRINO_PORT", "8443" if scheme == "https" else "8080")),
+            user=user,
+            http_scheme=scheme,
             source=source,  # drives resource-group selection (see infra/trino/etc/resource-groups.json)
+            **kwargs,
         )
 
     def query(self, sql: str) -> pd.DataFrame:
         cur = self.conn.cursor()
         cur.execute(sql)
         rows = cur.fetchall()
+        if cur.description is None:  # DDL / DML without a result set
+            return pd.DataFrame()
         cols = [d[0] for d in cur.description]
         return pd.DataFrame(rows, columns=cols)
 

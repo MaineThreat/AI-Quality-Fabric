@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from conftest import write_keyfile
 from fastapi.testclient import TestClient
 
 from aiqf.api.app import create_app
@@ -18,14 +19,14 @@ HC_LOW = HC_HIGH | {"entity_id": "E-LOW", "age": 35, "length_of_stay": 1, "prior
 
 @pytest.fixture
 def client(platform, tmp_path, monkeypatch):
-    monkeypatch.setenv("AIQF_API_KEYS", json.dumps(KEYS))
+    monkeypatch.setenv("AIQF_API_KEYS_FILE", str(write_keyfile(tmp_path / "keys.json", KEYS)))
     app = create_app(platform["models"], str(tmp_path / "api.db"), platform["reports"])
     with TestClient(app) as c:
         yield c
 
 
 def test_health_and_readiness(client):
-    assert client.get("/health").json() == {"status": "ok"}
+    assert client.get("/health").json() == {"status": "ok", "auth_mode": "keys"}
     assert client.get("/ready").json()["models"] == ["finance", "healthcare", "manufacturing"]
 
 
@@ -103,7 +104,7 @@ def rclient(platform, tmp_path, monkeypatch):
 
     keys = KEYS | {"k-owner": ["sqe.novak", "risk_owner"], "k-owner2": ["dq.lead", "risk_owner"],
                    "k-exec": ["cro.adams", "executive"]}
-    monkeypatch.setenv("AIQF_API_KEYS", json.dumps(keys))
+    monkeypatch.setenv("AIQF_API_KEYS_FILE", str(write_keyfile(tmp_path / "keys.json", keys)))
     db = tmp_path / "gov.db"
     shutil.copy(platform["ledger"], db)
     with TestClient(create_app(platform["models"], str(db), platform["reports"])) as c:
