@@ -41,7 +41,7 @@
   <text class="m" x="48" y="169">ops.fin_transactions</text>
   <text class="m" x="48" y="183">ops.mfg_supplier_lots</text>
   <rect class="box" x="272" y="114" width="214" height="72" rx="8"/>
-  <text class="b" x="284" y="136">Object storage (MinIO / S3)</text>
+  <text class="b" x="284" y="136">MinIO (source-built) / S3</text>
   <text class="s" x="284" y="155">Parquet lake: predictions, model</text>
   <text class="s" x="284" y="169">evaluations, quality results,</text>
   <text class="s" x="284" y="183">audit events, test results</text>
@@ -71,8 +71,8 @@
   <text class="b" x="612" y="286">Workload management</text>
   <text class="s" x="612" y="304">resource groups: pipelines · BI · ml · ad hoc</text>
   <rect class="pill" x="36" y="324" width="420" height="46" rx="8"/>
-  <text class="b" x="48" y="343">File-based access control · default deny</text>
-  <text class="s" x="48" y="360">per-role catalog/table rules, hashed IDs + banded age masks</text>
+  <text class="b" x="48" y="343">TLS + password auth · default-deny access</text>
+  <text class="s" x="48" y="360">per-role rules, masks, restricted demographic attributes</text>
   <rect class="pill" x="466" y="324" width="420" height="46" rx="8"/>
   <text class="b" x="478" y="343">Production monitoring</text>
   <text class="s" x="478" y="360">system.runtime.nodes / queries → aiqf monitor-trino</text>
@@ -91,10 +91,10 @@
     <text class="s" x="48" y="535">recurring-defect units</text>
     <rect class="box" x="252" y="450" width="206" height="104" rx="8"/>
     <text class="hb" x="264" y="471">AI QUALITY</text>
-    <text class="s" x="264" y="490">AUC / Brier release gate</text>
-    <text class="s" x="264" y="505">PSI drift per feature</text>
-    <text class="s" x="264" y="520">weekly deterioration alerts</text>
-    <text class="s" x="264" y="535">input contract on every call</text>
+    <text class="s" x="264" y="490">AUC / Brier / fairness gate</text>
+    <text class="s" x="264" y="505">degradation: AUC CI, labelled</text>
+    <text class="s" x="264" y="520">shift (PSI) → investigate only</text>
+    <text class="s" x="264" y="535">group fairness, corrected CIs</text>
     <rect class="box" x="468" y="450" width="206" height="104" rx="8"/>
     <text class="hb" x="480" y="471">GOVERNANCE</text>
     <text class="s" x="480" y="490">RBAC + segregation of duties</text>
@@ -117,7 +117,7 @@
   <text class="h" x="36" y="622">GOVERNED AI SERVICES</text>
   <rect class="box" x="36" y="634" width="398" height="50" rx="8"/>
   <text class="b" x="48" y="654">Model API (FastAPI) · /v1/{scenario}/predict</text>
-  <text class="s" x="48" y="672">API-key auth → role policy → contract → score → risk-tier routing</text>
+  <text class="s" x="48" y="672">hashed keys, fail closed → role → contract → score → tier routing</text>
   <rect class="box" x="36" y="692" width="194" height="46" rx="8"/>
   <text class="b" x="48" y="711">Human review console</text>
   <text class="s" x="48" y="728">approvals + pathway decisions</text>
@@ -132,7 +132,7 @@
   <text class="s" x="498" y="672">outcomes · roadmap · decisions</text>
   <rect class="box" x="690" y="634" width="194" height="50" rx="8"/>
   <text class="b" x="702" y="654">Apache Superset</text>
-  <text class="s" x="702" y="672">trino://superset@…/lake</text>
+  <text class="s" x="702" y="672">TLS · superset user · masked</text>
   <rect class="box" x="486" y="692" width="398" height="46" rx="8"/>
   <text class="b" x="498" y="711">Apache Airflow · daily governed-data DAG</text>
   <text class="s" x="498" y="728">DQ on Trino → gate → issue pathways → roadmap → publish</text>
@@ -153,21 +153,26 @@
   <text class="s" x="948" y="304">docker build (gates in image)</text>
   <text class="s" x="948" y="319">Playwright: review + dashboard</text>
   <rect class="cibox" x="936" y="338" width="228" height="64" rx="8"/>
-  <text class="b" x="948" y="360">4 · Trino integration</text>
-  <text class="s" x="948" y="378">compose cluster · parity vs CI</text>
+  <text class="b" x="948" y="360">4 · Trino: MinIO + SeaweedFS</text>
+  <text class="s" x="948" y="378">TLS/auth · parity · Parquet I/O</text>
   <text class="s" x="948" y="393">masking · RBAC · resource groups</text>
+  <rect class="cibox" x="936" y="412" width="228" height="64" rx="8"/>
+  <text class="b" x="948" y="434">5 · Superset + Airflow</text>
+  <text class="s" x="948" y="452">SQL Lab via API · masking holds</text>
+  <text class="s" x="948" y="467">DAG run · expected task outcomes</text>
   <path class="flowo" d="M1050,180 V188"/>
   <path class="flowo" d="M1050,254 V262"/>
   <path class="flowo" d="M1050,328 V336"/>
-  <text class="s" x="936" y="428">Tests write JUnit → ingested into</text>
-  <text class="m" x="936" y="443">lake.quality.test_results</text>
-  <text class="s" x="936" y="458">so QA health is itself queryable.</text>
+  <path class="flowo" d="M1050,402 V410"/>
+  <text class="s" x="936" y="500">Tests write JUnit → ingested into</text>
+  <text class="m" x="936" y="515">lake.quality.test_results</text>
+  <text class="s" x="936" y="530">so QA health is itself queryable.</text>
   <path class="flowo" d="M920,300 H904" marker-end="url(#o)"/>
 
   <!-- Governance lane -->
   <rect class="gov" x="920" y="586" width="260" height="164" rx="10"/>
   <text class="hg" x="936" y="608">REGULATORY MAPPING</text>
-  <text class="s" x="936" y="628">NIST AI RMF · ISO/IEC 42001</text>
+  <text class="s" x="936" y="628">NIST AI RMF · ISO/IEC 42001 · fairness</text>
   <text class="s" x="936" y="645">EU AI Act risk tiers</text>
   <text class="s" x="936" y="662">Healthcare: HIPAA audit controls</text>
   <text class="s" x="936" y="679">Finance: SR 11-7 model risk</text>

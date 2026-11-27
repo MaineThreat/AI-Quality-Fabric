@@ -179,16 +179,26 @@ tests/ · e2e/ · scripts/      pytest suites · Playwright browser tests · Sup
 docs/                         architecture, governance & risk assessment, Trino runbook, Superset
 ```
 
+## Next phase
+
+Release assurance comes first ([report](docs/assurance/release-assurance.md)). After that, the industry-configurable Fabric: one core with industry packs ([design note](docs/roadmap/industry-fabrics.md)).
+
 ## Verification status
 
-| Component | Status |
-|---|---|
-| Python package, unit/API/SQL/governance/resolution tests | ✅ 58 passing (`pytest`) |
-| Docker image (models gated at build time) | ✅ built and served; `/ready` reports all 3 models |
-| Trino 476 coordinator + worker, PostgreSQL 16, S3 lake | ✅ 8/8 integration tests passing against the compose stack (object store: SeaweedFS) |
-| Playwright browser tests | ✅ 4/4 passing against the API container (5 consecutive runs) |
-| Mermaid flowcharts in `docs/governance/decision-pathways.md` | ⚠️ Generated from policy, but rendering not checked in a Mermaid renderer |
-| MinIO as the object store | ⚠️ Configured as the default, but its image could not be pulled in the build environment. The same S3 configuration was verified against SeaweedFS. |
-| Superset and Airflow profiles | ⚠️ Configured, not yet run end to end |
+Full method, evidence and the disposition of every review finding: **[docs/assurance/release-assurance.md](docs/assurance/release-assurance.md)**.
+
+| Component | Evidence | Status |
+|---|---|---|
+| Lint, unit/API/SQL/fairness/security/governance tests | `pytest` (98) in CI | ✅ |
+| Model release gate (performance, calibration, representativeness, fairness) | CI `model-gate` job; fails the pipeline (`pipefail`) | ✅ |
+| Container fails closed without keys; demo keys rejected | CI `e2e` job | ✅ |
+| Playwright browser tests against the container | CI `e2e` job | ✅ |
+| Trino 476 (TLS, auth, coordinator + worker) on **MinIO** RELEASE.2025-04-22T22-12-26Z, built from source | CI `trino-integration` (minio), 14 tests | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544117) |
+| Same suite on **SeaweedFS** 3.80, a different S3 implementation | CI `trino-integration` (seaweedfs) | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544117) |
+| Superset → Trino (SQL Lab, federation, masking, denials) | CI `integrations` (superset) + `scripts/check_superset.py` | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544142) |
+| Airflow DAG run with asserted task outcomes | CI `integrations` (airflow) + `scripts/check_airflow_log.py` | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544142) |
+| Independent full-branch code review | 24 findings, all fixed, with regression tests | ✅ [report](docs/assurance/release-assurance.md) |
+| Mermaid flowcharts in `decision-pathways.md` | generated from policy, not rendered or checked | ⚠️ |
+| Production readiness (scale, HA, backup, SSO, secrets manager, real data) | not in scope | ❌ not established |
 
 All data is synthetic. Thresholds and regulatory mappings are illustrative engineering interpretations, not legal or compliance advice.
