@@ -23,7 +23,7 @@ class CheckResult:
     run_id: str
     scenario: str
     dimension: str  # completeness | validity | uniqueness | consistency | anomaly | recurring_defect |
-    #                 model_performance | distribution_shift
+    #                 model_performance | distribution_shift | fairness
     check_name: str
     rows_checked: int
     failed_rows: int
@@ -129,33 +129,36 @@ WHERE r.recency = 1 AND r.events_4w >= 3 AND CAST(r.events_4w AS DOUBLE) / r.n_4
 ORDER BY rate_4w DESC"""
 
 
-def performance_degradation_sql(sc: Scenario, min_auc: float, z: float = 1.96) -> str:
+def performance_degradation_sql(sc: Scenario, min_auc: float, z: float = 1.96, margin: float = 0.05) -> str:
     """Model PERFORMANCE degradation, judged only on labelled outcomes and with statistical evidence.
 
     A weekly window is flagged when
-      * confidently below the gate: the upper confidence bound of its AUC is below the gate, or
-      * persistently below the gate: this and the previous window are both below the gate, or
-      * confidently below baseline: more than 0.05 below the first production window AND its upper
-        bound is below that baseline.
+      * confidently below the gate - the upper confidence bound of its AUC is below the gate, or
+      * persistently below the gate - this and the previous window are both below the gate, or
+      * persistently below baseline - this and the previous window both have an upper bound below
+        (holdout AUC - margin); the holdout AUC is the baseline because one weekly window is too noisy.
     Input distribution shift is deliberately NOT a criterion here - see distribution_shift_sql."""
     return f"""
 WITH w AS (
-  SELECT window_start, model_version, rows, n_events, auc, auc_se, brier,
-         auc + {z} * auc_se                                                      AS auc_upper,
-         FIRST_VALUE(auc) OVER (PARTITION BY model_version ORDER BY window_start) AS baseline_auc,
-         LAG(auc)         OVER (PARTITION BY model_version ORDER BY window_start) AS prev_auc
+  SELECT window_start, model_version, rows, n_events, auc, auc_se, brier, baseline_auc,
+         auc + {z} * auc_se AS auc_upper
   FROM lake.quality.model_evaluations
   WHERE scenario = '{sc.key}'
+), l AS (
+  SELECT w.*,
+         LAG(auc)       OVER (PARTITION BY model_version ORDER BY window_start) AS prev_auc,
+         LAG(auc_upper) OVER (PARTITION BY model_version ORDER BY window_start) AS prev_upper
+  FROM w
 )
 SELECT window_start, model_version, rows, n_events, ROUND(auc, 3) AS auc, ROUND(auc_upper, 3) AS auc_upper,
        ROUND(baseline_auc, 3) AS baseline_auc, ROUND(brier, 3) AS brier,
        CASE WHEN auc_upper < {min_auc} THEN 'confidently_below_gate'
             WHEN auc < {min_auc} AND prev_auc < {min_auc} THEN 'persistently_below_gate'
-            ELSE 'confidently_below_baseline' END AS reason
-FROM w
+            ELSE 'persistently_below_baseline' END AS reason
+FROM l
 WHERE auc_upper < {min_auc}
    OR (auc < {min_auc} AND prev_auc < {min_auc})
-   OR (baseline_auc - auc > 0.05 AND auc_upper < baseline_auc)
+   OR (auc_upper < baseline_auc - {margin} AND prev_upper < baseline_auc - {margin})
 ORDER BY window_start"""
 
 
@@ -167,6 +170,16 @@ SELECT window_start, model_version, drift_feature, ROUND(psi_drift_feature, 3) A
 FROM lake.quality.model_evaluations
 WHERE scenario = '{sc.key}' AND psi_drift_feature > {max_psi}
 ORDER BY window_start"""
+
+
+def fairness_sql(sc: Scenario) -> str:
+    """Production-window group fairness results (written by the monitoring step)."""
+    return f"""
+SELECT attribute, group_value, reference_group, n, events, selection_ratio, tpr_gap, fpr_gap,
+       fpr_gap_lo, fpr_gap_hi, status, reasons
+FROM lake.quality.fairness_metrics
+WHERE scenario = '{sc.key}' AND eval_window = 'production'
+ORDER BY attribute, group_value"""
 
 
 TEST_HEALTH_SQL = """
@@ -230,8 +243,20 @@ def run_checks(backend: Backend, run_id: str, scenarios: list[str] | None = None
                 p["orphan_rows"] or 0, dq["max_orphan_rate"])
             d["orphan_predictions"] = backend.query(orphan_sample_sql(sc)) if (p["orphan_rows"] or 0) else pd.DataFrame()
             d["performance_alerts"] = backend.query(performance_degradation_sql(sc, gate["min_auc"]))
+            latest = backend.query(f"SELECT MAX(window_start) AS w FROM lake.quality.model_evaluations "
+                                   f"WHERE scenario = '{sc.key}'")
+            d["latest_window"] = latest.iloc[0]["w"] if len(latest) else None
             add(sc, "model_performance", "auc_degradation_with_statistical_evidence", 1,
                 int(len(d["performance_alerts"]) > 0), 0.0, f"{len(d['performance_alerts'])} window(s) degraded")
+            fair = backend.query(fairness_sql(sc))
+            d["fairness"] = fair
+            if len(fair):
+                judged = fair[fair.status.isin(["pass", "fail"])]
+                failing = judged[judged.status == "fail"]
+                add(sc, "fairness", "group_disparity_production", len(judged), len(failing), 0.0,
+                    "; ".join(f"{r.attribute}={r.group_value}: {r.reasons}" for r in failing.itertuples()) or
+                    f"{len(judged)} group comparison(s) within tolerance; "
+                    f"{int((fair.status == 'insufficient_data').sum())} with insufficient data")
             d["distribution_shift"] = backend.query(distribution_shift_sql(sc, gate["max_feature_psi"]))
             shifted = len(d["distribution_shift"])
             # Shift is reported as 'investigate', never as a failed control.

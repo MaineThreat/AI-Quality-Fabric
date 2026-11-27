@@ -86,6 +86,7 @@ def extract_findings(quality: pd.DataFrame, details: dict, cards: dict | None = 
             )
         perf = d.get("performance_alerts", pd.DataFrame())
         shift = d.get("distribution_shift", pd.DataFrame())
+        latest_week = str(d.get("latest_window", ""))[:10]
         # Shift and degradation are separate findings. They are linked only when they coincide in time:
         # a shift during weeks of evidenced degradation points to the data as the likely cause.
         perf_weeks = {str(x)[:10] for x in perf.window_start} if len(perf) else set()
@@ -102,6 +103,7 @@ def extract_findings(quality: pd.DataFrame, details: dict, cards: dict | None = 
                         "weeks_breached": len(perf),
                         "min_auc": float(perf.auc.min()),
                         "below_gate": bool(perf.reason.isin(["confidently_below_gate", "persistently_below_gate"]).any()),
+                        "latest_window_degraded": bool(len(perf)) and str(perf.window_start.max())[:10] == latest_week,
                         "reasons": sorted(set(perf.reason)),
                         "coincident_drift": coincident,
                         "model_version": str(perf.model_version.iloc[0]),
@@ -124,6 +126,28 @@ def extract_findings(quality: pd.DataFrame, details: dict, cards: dict | None = 
                     },
                 )
             )
+        fair = d.get("fairness", pd.DataFrame())
+        if len(fair):
+            for attr, grp in fair[fair.status == "fail"].groupby("attribute"):
+                worst = grp.iloc[0]
+                out.append(
+                    Finding(
+                        key,
+                        "fairness_disparity",
+                        attr,
+                        f"{sc.title}: group disparity by {attr} ({', '.join(grp.group_value.astype(str))})",
+                        {
+                            "attribute": attr,
+                            "groups": grp.group_value.astype(str).tolist(),
+                            "reference_group": str(worst.reference_group),
+                            "fpr_gap": None if pd.isna(worst.fpr_gap) else float(worst.fpr_gap),
+                            "selection_ratio": None if pd.isna(worst.selection_ratio) else float(worst.selection_ratio),
+                            "reasons": grp.reasons.tolist(),
+                            "coincides_with_shift": bool(len(shift)),
+                            "shift_feature": sc.drift_feature,
+                        },
+                    )
+                )
         anomalies = d.get("volume_anomalies", pd.DataFrame())
         if len(anomalies):
             out.append(
@@ -271,6 +295,20 @@ def determine(f: Finding, all_findings: list[Finding] | None = None) -> Determin
                 "rationale": "No purge tombstone on the orphaned IDs - treat as pipeline loss, restore and re-score.",
             }
         )
+    elif f.finding_type == "fairness_disparity":
+        severity = "critical" if tier == "high" else "serious"
+        why.append(f"Disparity by {ev['attribute']} for {', '.join(ev['groups'])} vs {ev['reference_group']}, "
+                   "outside tolerance with a multiple-comparison-corrected interval excluding parity.")
+        rec["contain"] = {"option": "route_group_to_review",
+                          "rationale": "Stop automated outcomes for the affected group while the cause is established; "
+                                       "human review applies the same criteria to everyone."}
+        rec["diagnose"] = (
+            {"option": "measurement_bias",
+             "rationale": f"The disparity appeared with a distribution shift on {ev['shift_feature']}; an input "
+                          "measured differently for one group is the most likely mechanism."}
+            if ev.get("coincides_with_shift") else
+            {"option": "representation",
+             "rationale": "No coincident input shift: check group representation and label quality first."})
     else:  # ingestion_anomaly
         severity = "watch"
         why.append(f"Daily volume z-score up to {ev['max_z']:.1f} on {', '.join(ev['days'])}.")

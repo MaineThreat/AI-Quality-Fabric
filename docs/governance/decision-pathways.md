@@ -222,3 +222,39 @@ flowchart LR
 | Triage volume anomaly | Contain | Data Platform | 2 | Is the spike a replayed or duplicated batch? | `replay` → correct<br>`genuine` → signoff |
 | Deduplicate and add idempotent load key | Correct | Data Platform | 5 | Duplicates removed and idempotency key in place? | `done` → signoff |
 | Closure sign-off | Assure & close | closure authority | 1 | Close the incident? | `close` → resolved |
+
+## Fairness review (group disparity)
+
+Finding: `fairness_disparity` · Scenarios: healthcare, finance, manufacturing
+
+```mermaid
+flowchart LR
+  contain["Contain: Interim protection for the affected group<br/><i>Model Owner · 1d</i>"]
+  diagnose["Correct: Root cause: measurement, representation or label bias<br/><i>Responsible AI Lead · 7d</i>"]
+  mitigate["Prevent recurrence: Mitigation under change control<br/><i>Model Owner · 14d</i>"]
+  validate["Assure & close: Independent validation incl. legal / compliance review<br/><i>Model Validation + Compliance · 10d</i>"]
+  signoff["Assure & close: Closure sign-off<br/><i>closure authority · 2d</i>"]
+  contain -- route_group_to_review --> diagnose
+  contain -- monitor_only --> diagnose
+  diagnose -- measurement_bias --> mitigate
+  diagnose -- representation --> mitigate
+  diagnose -- label_bias --> mitigate
+  diagnose -- legitimate_difference --> ESCALATE
+  mitigate -- passed --> validate
+  mitigate -- failed --> diagnose
+  validate -- confirmed --> signoff
+  validate -- rejected --> mitigate
+  signoff -- close --> RESOLVED
+  signoff -- accept_risk --> ACCEPTED
+  RESOLVED(["Resolved"])
+  ACCEPTED(["Residual risk accepted"])
+  ESCALATE{{"Escalate: severity → critical, authority raised"}}
+```
+
+| Stage | Phase | Owner | Days | Decision | Options → next |
+|---|---|---|---|---|---|
+| Interim protection for the affected group | Contain | Model Owner | 1 | How should automated outcomes for the affected group be handled during the review? | `route_group_to_review` → diagnose<br>`monitor_only` → diagnose |
+| Root cause: measurement, representation or label bias | Correct | Responsible AI Lead | 7 | What is the most likely source of the disparity? | `measurement_bias` → mitigate<br>`representation` → mitigate<br>`label_bias` → mitigate<br>`legitimate_difference` → escalate |
+| Mitigation under change control | Prevent recurrence | Model Owner | 14 | Does the candidate model pass the release gate, including the fairness check? | `passed` → validate<br>`failed` → diagnose |
+| Independent validation incl. legal / compliance review | Assure & close | Model Validation + Compliance | 10 | Is the mitigation confirmed on live data and acceptable to compliance? | `confirmed` → signoff<br>`rejected` → mitigate |
+| Closure sign-off | Assure & close | closure authority | 2 | Close the fairness review? | `close` → resolved<br>`accept_risk` → accepted_risk |

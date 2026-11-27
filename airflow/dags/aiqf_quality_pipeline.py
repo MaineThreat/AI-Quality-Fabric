@@ -35,7 +35,7 @@ def aiqf_quality_pipeline():
         if main(["--models", str(ROOT / "artifacts" / "models"), "gate"]) != 0:
             raise RuntimeError("a production model is outside its release gate - escalate to model risk")
 
-    @task
+    @task(retries=0)  # deterministic control: retrying cannot change the outcome
     def blocking_controls(dq: dict) -> None:
         # Referential consistency failures block downstream reporting; anomalies only alert.
         blocking = [c for c in dq["failures"] if "entity_exists" in c or c.startswith("unique_")]
@@ -65,9 +65,9 @@ def aiqf_quality_pipeline():
 
     dq = data_quality()
     rm = resolution_roadmap()
-    dq >> rm
-    dq >> model_gate() >> blocking_controls(dq) >> publish_report()
-    rm >> publish_report()
+    report = publish_report()
+    dq >> rm >> report
+    dq >> model_gate() >> blocking_controls(dq) >> report
 
 
 aiqf_quality_pipeline()

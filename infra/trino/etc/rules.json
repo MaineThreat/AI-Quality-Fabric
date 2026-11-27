@@ -12,9 +12,10 @@
   ],
   "tables": [
     { "user": "(platform_admin|pipeline_svc)", "privileges": ["SELECT", "INSERT", "DELETE", "OWNERSHIP"] },
+    { "user": "(exec_analyst|superset)", "catalog": "lake", "schema": "quality", "table": "fairness_metrics", "privileges": ["SELECT"] },
 
     { "user": "qa_engineer", "catalog": "lake", "schema": "quality", "privileges": ["SELECT"] },
-    { "user": "qa_engineer", "catalog": "pg", "schema": "ops", "privileges": ["SELECT"] },
+    { "user": "qa_engineer", "catalog": "pg", "schema": "ops", "table": "(?!.*_eval_attributes$).*", "privileges": ["SELECT"] },
 
     { "user": "ml_service", "catalog": "pg", "schema": "ops", "table": "(hc_encounters|fin_transactions|mfg_supplier_lots)", "privileges": ["SELECT"] },
     { "user": "ml_service", "catalog": "lake", "schema": "quality", "table": "(model_predictions|model_evaluations)", "privileges": ["SELECT"] },

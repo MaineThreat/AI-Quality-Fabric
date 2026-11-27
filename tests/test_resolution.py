@@ -188,8 +188,16 @@ def test_full_build_opens_issues_for_every_planted_problem(platform):
     for scn, unit in (("healthcare", "FAC-007"), ("finance", "MER-007"), ("manufacturing", "SUP-007")):
         assert f"{scn}:recurring_defect:{unit}" in fps
         assert any(fp.startswith(f"{scn}:input_drift:") for fp in fps)
-        assert f"{scn}:model_deterioration:{scn}-model" in fps
+    # Drift is not degradation: every scenario has an injected input shift, but only in healthcare does the shift
+    # actually degrade outcomes, so only healthcare gets a model-performance issue.
+    assert {fp for fp in fps if ":model_deterioration:" in fp} == {"healthcare:model_deterioration:healthcare-model"}
+    shifts = {i["scenario"]: i["severity"] for i in issues if i["finding_type"] == "input_drift"}
+    assert shifts == {"healthcare": "serious", "finance": "watch", "manufacturing": "watch"}
     assert [i["scenario"] for i in issues if i["finding_type"] == "data_integrity"] == ["finance"]
+    fair = [i for i in issues if i["finding_type"] == "fairness_disparity"]
+    assert [(i["scenario"], i["subject"]) for i in fair] == [("finance", "age_band")], "only the planted disparity"
+    assert fair[0]["severity"] == "critical"
+    assert fair[0]["determination"]["recommendations"]["diagnose"]["option"] == "measurement_bias"
     assert sum(i["status"] == "resolved" for i in issues) == 1
     rm = rs.build_roadmap(reg)
     assert rm["summary"]["recommendation_adoption"] == 0.8  # one owner overrode the recommendation

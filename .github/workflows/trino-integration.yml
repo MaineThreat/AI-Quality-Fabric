@@ -30,12 +30,13 @@ jobs:
         run: aiqf init-secrets
       - name: Start PostgreSQL, object storage, Trino coordinator + worker
         run: |
-          $COMPOSE build bootstrap
+          $COMPOSE build
           $COMPOSE up -d postgres objectstore lake-loader trino-certs trino trino-worker trino-init
           for i in $(seq 1 90); do [ "$($COMPOSE ps -a trino-init --format '{{.State}}')" = "exited" ] && break; sleep 5; done
           $COMPOSE logs trino-init | tail -5
           test "$($COMPOSE ps -a trino-init --format '{{.ExitCode}}')" = "0"
           for i in $(seq 1 30); do $COMPOSE ps trino-worker --format '{{.Status}}' | grep -q '(healthy)' && break; sleep 5; done
+          $COMPOSE ps -a
       - name: Record object-store implementation and version
         run: |
           mkdir -p evidence

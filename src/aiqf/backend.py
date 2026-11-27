@@ -23,7 +23,7 @@ import pandas as pd
 from aiqf.scenarios import SCENARIOS
 
 LAKE_TABLES = ("test_results", "model_predictions", "model_evaluations", "quality_results", "audit_events",
-               "resolution_roadmap")
+               "resolution_roadmap", "fairness_metrics")
 
 
 class Backend(Protocol):

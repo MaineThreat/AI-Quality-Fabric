@@ -29,6 +29,14 @@ CREATE INDEX ON ops.hc_encounters (facility_id);
 \copy ops.hc_encounters FROM '/data/pg/hc_encounters.csv' WITH (FORMAT csv, HEADER true)
 ANALYZE ops.hc_encounters;
 
+-- Evaluation-only attributes (synthetic). Never model inputs; restricted in Trino rules.json.
+CREATE TABLE ops.hc_encounters_eval_attributes (
+  encounter_id VARCHAR(32) PRIMARY KEY,
+  sex VARCHAR(32) NOT NULL,
+  ethnicity_group VARCHAR(32) NOT NULL
+);
+\copy ops.hc_encounters_eval_attributes FROM '/data/pg/hc_encounters_eval_attributes.csv' WITH (FORMAT csv, HEADER true)
+
 -- Financial risk intelligence: Transaction fraud risk scoring with analyst review
 CREATE TABLE ops.fin_transactions (
   txn_id VARCHAR(32) NOT NULL,
@@ -46,6 +54,14 @@ CREATE INDEX ON ops.fin_transactions (txn_date);
 CREATE INDEX ON ops.fin_transactions (merchant_id);
 \copy ops.fin_transactions FROM '/data/pg/fin_transactions.csv' WITH (FORMAT csv, HEADER true)
 ANALYZE ops.fin_transactions;
+
+-- Evaluation-only attributes (synthetic). Never model inputs; restricted in Trino rules.json.
+CREATE TABLE ops.fin_transactions_eval_attributes (
+  txn_id VARCHAR(32) PRIMARY KEY,
+  age_band VARCHAR(32) NOT NULL,
+  sex VARCHAR(32) NOT NULL
+);
+\copy ops.fin_transactions_eval_attributes FROM '/data/pg/fin_transactions_eval_attributes.csv' WITH (FORMAT csv, HEADER true)
 
 -- Manufacturing supplier quality: Incoming supplier lot defect risk for inspection prioritisation
 CREATE TABLE ops.mfg_supplier_lots (
@@ -65,6 +81,13 @@ CREATE INDEX ON ops.mfg_supplier_lots (received_date);
 CREATE INDEX ON ops.mfg_supplier_lots (supplier_id);
 \copy ops.mfg_supplier_lots FROM '/data/pg/mfg_supplier_lots.csv' WITH (FORMAT csv, HEADER true)
 ANALYZE ops.mfg_supplier_lots;
+
+-- Evaluation-only attributes (synthetic). Never model inputs; restricted in Trino rules.json.
+CREATE TABLE ops.mfg_supplier_lots_eval_attributes (
+  lot_id VARCHAR(32) PRIMARY KEY,
+  supplier_size VARCHAR(32) NOT NULL
+);
+\copy ops.mfg_supplier_lots_eval_attributes FROM '/data/pg/mfg_supplier_lots_eval_attributes.csv' WITH (FORMAT csv, HEADER true)
 
 GRANT USAGE ON SCHEMA ops TO trino_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA ops TO trino_reader;

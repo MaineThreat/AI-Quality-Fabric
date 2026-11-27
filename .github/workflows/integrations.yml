@@ -1,0 +1,73 @@
+name: integrations
+
+# Validates the BI and orchestration integrations separately from the core stack, so neither is
+# represented as operational without evidence. Both connect to Trino over TLS with least-privilege users.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TRINO_CA_FILE: secrets/trino/trino.pem
+  TRINO_CREDENTIALS_FILE: secrets/trino_users.local.json
+
+jobs:
+  superset:
+    name: Superset -> Trino (SQL Lab via REST, masking, access denial)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[dev]"
+      - run: aiqf init-secrets
+      - name: Start core stack + Superset
+        run: |
+          docker compose build
+          docker compose --profile bi up -d postgres objectstore lake-loader trino-certs trino trino-worker trino-init superset
+          for i in $(seq 1 90); do [ "$(docker compose ps -a trino-init --format '{{.State}}')" = "exited" ] && break; sleep 5; done
+          test "$(docker compose ps -a trino-init --format '{{.ExitCode}}')" = "0"
+          for i in $(seq 1 90); do docker compose --profile bi ps superset --format '{{.Status}}' | grep -q '(healthy)' && break; sleep 5; done
+          docker compose --profile bi ps -a
+      - name: Validate Superset through its API
+        run: |
+          mkdir -p evidence
+          EVIDENCE_FILE=evidence/superset-check.json python scripts/check_superset.py http://localhost:8088
+      - if: failure()
+        run: docker compose --profile bi logs --tail 150 superset trino
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: superset-evidence, path: evidence/, retention-days: 90 }
+
+  airflow:
+    name: Airflow DAG run against Trino
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[dev]"
+      - run: aiqf init-secrets
+      - name: Start core stack and build the Airflow image
+        run: |
+          docker compose build
+          docker compose --profile orchestration build airflow
+          docker compose up -d postgres objectstore lake-loader trino-certs trino trino-worker trino-init
+          for i in $(seq 1 90); do [ "$(docker compose ps -a trino-init --format '{{.State}}')" = "exited" ] && break; sleep 5; done
+          test "$(docker compose ps -a trino-init --format '{{.ExitCode}}')" = "0"
+      - name: Run the DAG end to end and check every task outcome
+        run: |
+          mkdir -p evidence
+          docker compose --profile orchestration run --rm --no-deps airflow bash -c \
+            "airflow db migrate >/dev/null && airflow dags test aiqf_quality_pipeline 2026-11-27" 2>&1 | tee evidence/airflow-dag-test.log
+          python scripts/check_airflow_log.py evidence/airflow-dag-test.log | tee evidence/airflow-task-states.json
+      - if: failure()
+        run: docker compose logs --tail 100 trino
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: airflow-evidence, path: evidence/, retention-days: 90 }

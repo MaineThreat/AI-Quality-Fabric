@@ -36,6 +36,13 @@ def render_pg() -> str:
                 f"CREATE INDEX ON ops.{sc.table} ({sc.unit_col});",
                 f"\\copy ops.{sc.table} FROM '/data/pg/{sc.table}.csv' WITH (FORMAT csv, HEADER true)",
                 f"ANALYZE ops.{sc.table};", ""]
+        if sc.eval_attributes:
+            acols = [f"  {sc.id_col} VARCHAR(32) PRIMARY KEY"] + [f"  {a} VARCHAR(32) NOT NULL" for a in sc.eval_attributes]
+            src = f"/data/pg/{sc.attributes_table}.csv"
+            out += ["-- Evaluation-only attributes (synthetic). Never model inputs; restricted in Trino rules.json.",
+                    f"CREATE TABLE ops.{sc.attributes_table} (\n" + ",\n".join(acols) + "\n);",
+                    f"\\copy ops.{sc.attributes_table} FROM '{src}' WITH (FORMAT csv, HEADER true)",
+                    ""]
     out += ["GRANT USAGE ON SCHEMA ops TO trino_reader;", "GRANT SELECT ON ALL TABLES IN SCHEMA ops TO trino_reader;"]
     return "\n".join(out) + "\n"
 

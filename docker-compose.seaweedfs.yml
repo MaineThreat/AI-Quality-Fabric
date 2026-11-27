@@ -3,6 +3,7 @@
 #   docker compose -f docker-compose.yml -f docker-compose.seaweedfs.yml up -d
 services:
   objectstore:
+    build: !reset null
     image: chrislusf/seaweedfs:3.80
     entrypoint: ["/bin/sh", "-c"]
     command:

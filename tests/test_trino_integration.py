@@ -85,8 +85,16 @@ def test_plaintext_http_is_not_exposed():
 
 
 def test_cluster_has_coordinator_and_worker():
-    nodes = trino("platform_admin").query("SELECT coordinator, state FROM system.runtime.nodes")
-    assert set(nodes.coordinator) == {True, False}
+    """A worker reports healthy before it has announced itself to the coordinator, so wait for registration."""
+    import time
+
+    deadline = time.monotonic() + 90
+    while True:
+        nodes = trino("platform_admin").query("SELECT coordinator, state FROM system.runtime.nodes")
+        if set(nodes.coordinator) == {True, False} or time.monotonic() > deadline:
+            break
+        time.sleep(3)
+    assert set(nodes.coordinator) == {True, False}, "worker never registered with the coordinator"
     assert (nodes.state == "active").all()
 
 
@@ -127,6 +135,18 @@ def test_access_denied_outside_role():
         trino("ml_service").query("SELECT * FROM pg.ops.org_units LIMIT 1")
     with pytest.raises(TrinoUserError, match="Access Denied"):
         trino("pipeline_svc").query("DROP TABLE lake.quality.test_results")
+
+
+def test_evaluation_attributes_are_restricted():
+    """Synthetic demographic attributes: readable by the governed pipeline only - not by QA, ML or BI users."""
+    from trino.exceptions import TrinoUserError
+
+    assert len(trino("pipeline_svc").query("SELECT * FROM pg.ops.fin_transactions_eval_attributes LIMIT 5")) == 5
+    for user in ("qa_engineer", "ml_service", "exec_analyst", "superset"):
+        with pytest.raises(TrinoUserError, match="Access Denied"):
+            trino(user).query("SELECT * FROM pg.ops.fin_transactions_eval_attributes LIMIT 1")
+    # aggregate fairness results (no individual attributes) are available to executives
+    assert len(trino("exec_analyst").query("SELECT * FROM lake.quality.fairness_metrics")) > 0
 
 
 def test_resource_groups_route_by_source():

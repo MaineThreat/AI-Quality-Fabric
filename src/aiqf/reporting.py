@@ -46,9 +46,17 @@ GROUP BY scenario, dimension
 ORDER BY scenario, dimension"""
 
 EVAL_SQL = """
-SELECT scenario, CAST(window_start AS VARCHAR) AS window_start, rows, auc, auc_se, brier, psi_drift_feature, drift_feature
+SELECT scenario, CAST(window_start AS VARCHAR) AS window_start, rows, auc, auc_se, baseline_auc, brier,
+       psi_drift_feature, drift_feature
 FROM lake.quality.model_evaluations
 ORDER BY scenario, window_start"""
+
+FAIRNESS_SQL = """
+SELECT scenario, attribute, group_value, reference_group, n, selection_ratio, tpr_gap, fpr_gap, fpr_gap_lo, fpr_gap_hi,
+       status, reasons
+FROM lake.quality.fairness_metrics
+WHERE eval_window = 'production' AND status <> 'reference'
+ORDER BY scenario, attribute, group_value"""
 
 CI_TREND_SQL = """
 SELECT run_id, MIN(executed_at) AS executed_at, COUNT(*) AS tests,
@@ -102,6 +110,7 @@ def compute_kpis(backend: Backend, ledger: Ledger, cards: dict[str, dict], detai
         "evals": _records(backend.query(EVAL_SQL)),
         "ci": _records(backend.query(CI_TREND_SQL)),
         "flaky": _records(backend.query(TEST_HEALTH_SQL)),
+        "fairness": _records(backend.query(FAIRNESS_SQL)),
         "audit": ledger.verify(),
         "resolution": json.loads(json.dumps(roadmap, default=str)) if roadmap else None,
     }

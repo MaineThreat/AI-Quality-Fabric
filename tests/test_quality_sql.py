@@ -81,10 +81,10 @@ def _evals(tmp_path, rows):
     return LocalBackend(tmp_path)
 
 
-def _w(day, auc, se=0.03, psi=0.05):
+def _w(day, auc, se=0.03, psi=0.05, baseline=0.80):
     return {"scenario": "finance", "model_version": "m1", "window_start": date(2026, 9, 1) + timedelta(days=7 * day),
-            "rows": 120, "n_events": 15, "auc": auc, "auc_se": se, "brier": 0.1, "psi_drift_feature": psi,
-            "drift_feature": "device_risk_score"}
+            "rows": 120, "n_events": 15, "auc": auc, "auc_se": se, "baseline_auc": baseline, "brier": 0.1,
+            "psi_drift_feature": psi, "drift_feature": "device_risk_score"}
 
 
 def test_shift_without_degradation_is_investigation_not_failure(tmp_path):
@@ -106,3 +106,12 @@ def test_degradation_requires_confidence_bound_or_persistence(tmp_path):
     b = _evals(tmp_path, [_w(0, 0.80), _w(1, 0.55, se=0.04), _w(2, 0.68, se=0.08), _w(3, 0.67, se=0.08)])
     flagged = b.query(quality.performance_degradation_sql(sc, 0.70))
     assert flagged.reason.tolist() == ["confidently_below_gate", "persistently_below_gate", "persistently_below_gate"]
+
+
+def test_one_confident_dip_below_baseline_is_not_enough(tmp_path):
+    sc = SCENARIOS["finance"]
+    # upper bound 0.72 < 0.80 - 0.05 for ONE week only; above the gate -> not degradation
+    one = _evals(tmp_path / "a", [_w(0, 0.80), _w(1, 0.66, se=0.03), _w(2, 0.79)])
+    assert len(one.query(quality.performance_degradation_sql(sc, 0.60))) == 0
+    two = _evals(tmp_path / "b", [_w(0, 0.80), _w(1, 0.66, se=0.03), _w(2, 0.67, se=0.03)])
+    assert two.query(quality.performance_degradation_sql(sc, 0.60)).reason.tolist() == ["persistently_below_baseline"]

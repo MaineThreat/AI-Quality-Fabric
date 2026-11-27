@@ -136,7 +136,7 @@
     {
       "issue_id": "ISS-0002",
       "subject": "healthcare-model",
-      "title": "Healthcare quality management model: performance degradation evidenced in 6 week(s)",
+      "title": "Healthcare quality management model: performance degradation evidenced in 5 week(s)",
       "scenario": "healthcare",
       "severity": "critical",
       "status": "in_progress",
@@ -168,7 +168,7 @@
         "rationale": "Deterioration coincides with a population shift on a monitored input - fix the source before retraining, or the model will learn the defect."
       },
       "why": [
-        "Lowest weekly AUC 0.59 vs gate 0.70 over 6 week(s); scenario tier is high.",
+        "Lowest weekly AUC 0.59 vs gate 0.70 over 5 week(s); scenario tier is high.",
         "Severity critical; closure requires sign-off by Executive Risk Committee.",
         "Model remediation is sequenced after the upstream data reconciliation it depends on."
       ],
@@ -379,7 +379,132 @@
       ]
     },
     {
-      "issue_id": "ISS-0013",
+      "issue_id": "ISS-0007",
+      "subject": "age_band",
+      "title": "Financial risk intelligence: group disparity by age_band (55+)",
+      "scenario": "finance",
+      "severity": "critical",
+      "status": "open",
+      "pathway": "Fairness review (group disparity)",
+      "authority": "Executive Risk Committee",
+      "escalated": false,
+      "opened": "2026-11-15",
+      "contain_due": "2026-11-17",
+      "correct_due": "2026-12-30",
+      "forecast_corrected": "2026-12-19",
+      "forecast_completion": "2026-12-31",
+      "schedule": "on_track",
+      "days_late": 0,
+      "depends_on": [],
+      "next_decision": {
+        "stage": "Interim protection for the affected group",
+        "question": "How should automated outcomes for the affected group be handled during the review?",
+        "owner": "Model Owner",
+        "due": "2026-11-28",
+        "options": [
+          "Route every case in the affected group to human review",
+          "Continue with enhanced monitoring (requires documented justification)"
+        ],
+        "recommended": "Route every case in the affected group to human review",
+        "overdue_days": 11,
+        "rationale": "Stop automated outcomes for the affected group while the cause is established; human review applies the same criteria to everyone."
+      },
+      "why": [
+        "Disparity by age_band for 55+ vs 35-54, outside tolerance with a multiple-comparison-corrected interval excluding parity.",
+        "Severity critical; closure requires sign-off by Executive Risk Committee."
+      ],
+      "items": [
+        {
+          "stage": "contain",
+          "name": "Interim protection for the affected group",
+          "phase": "contain",
+          "start": "2026-11-15",
+          "end": "2026-11-28",
+          "state": "current",
+          "owner": "Model Owner",
+          "decision": "How should automated outcomes for the affected group be handled during the review?",
+          "options": [
+            "Route every case in the affected group to human review",
+            "Continue with enhanced monitoring (requires documented justification)"
+          ],
+          "recommended": "Route every case in the affected group to human review",
+          "recommendation_rationale": "Stop automated outcomes for the affected group while the cause is established; human review applies the same criteria to everyone.",
+          "overdue_days": 11
+        },
+        {
+          "stage": "diagnose",
+          "name": "Root cause: measurement, representation or label bias",
+          "phase": "correct",
+          "start": "2026-11-28",
+          "end": "2026-12-05",
+          "state": "planned",
+          "owner": "Responsible AI Lead",
+          "decision": "What is the most likely source of the disparity?",
+          "options": [
+            "An input is measured differently for the group - fix the source",
+            "Under-representation in training data - rebalance and retrain",
+            "Historical outcome labels are biased - revise the target definition",
+            "Difference reflects a documented, lawful risk factor - escalate for legal review"
+          ],
+          "recommended": "An input is measured differently for the group - fix the source",
+          "recommendation_rationale": "The disparity appeared with a distribution shift on device_risk_score; an input measured differently for one group is the most likely mechanism.",
+          "overdue_days": 0
+        },
+        {
+          "stage": "mitigate",
+          "name": "Mitigation under change control",
+          "phase": "prevent",
+          "start": "2026-12-05",
+          "end": "2026-12-19",
+          "state": "planned",
+          "owner": "Model Owner",
+          "decision": "Does the candidate model pass the release gate, including the fairness check?",
+          "options": [
+            "Gate passed on a fresh holdout",
+            "Gate failed - return to diagnosis"
+          ],
+          "recommended": null,
+          "recommendation_rationale": null,
+          "overdue_days": 0
+        },
+        {
+          "stage": "validate",
+          "name": "Independent validation incl. legal / compliance review",
+          "phase": "assure",
+          "start": "2026-12-19",
+          "end": "2026-12-29",
+          "state": "planned",
+          "owner": "Model Validation + Compliance",
+          "decision": "Is the mitigation confirmed on live data and acceptable to compliance?",
+          "options": [
+            "Confirmed",
+            "Not confirmed"
+          ],
+          "recommended": null,
+          "recommendation_rationale": null,
+          "overdue_days": 0
+        },
+        {
+          "stage": "signoff",
+          "name": "Closure sign-off",
+          "phase": "assure",
+          "start": "2026-12-29",
+          "end": "2026-12-31",
+          "state": "planned",
+          "owner": "Executive Risk Committee",
+          "decision": "Close the fairness review?",
+          "options": [
+            "Close",
+            "Accept residual disparity with documented justification and monitoring"
+          ],
+          "recommended": null,
+          "recommendation_rationale": null,
+          "overdue_days": 0
+        }
+      ]
+    },
+    {
+      "issue_id": "ISS-0012",
       "subject": "prediction_entity_exists [federated pg x lake]",
       "title": "Financial risk intelligence: 3 record(s) fail prediction_entity_exists [federated pg x lake]",
       "scenario": "finance",
@@ -573,130 +698,6 @@
       ]
     },
     {
-      "issue_id": "ISS-0006",
-      "subject": "finance-model",
-      "title": "Financial risk intelligence model: performance degradation evidenced in 1 week(s)",
-      "scenario": "finance",
-      "severity": "serious",
-      "status": "open",
-      "pathway": "Model risk review (SR 11-7 effective challenge)",
-      "authority": "Process Owner",
-      "escalated": false,
-      "opened": "2026-11-15",
-      "contain_due": "2026-11-20",
-      "correct_due": "2027-01-14",
-      "forecast_corrected": "2026-12-13",
-      "forecast_completion": "2026-12-29",
-      "schedule": "on_track",
-      "days_late": 0,
-      "depends_on": [],
-      "next_decision": {
-        "stage": "Interim model controls",
-        "question": "Which interim control should apply while the model is under review?",
-        "owner": "Model Owner",
-        "due": "2026-11-28",
-        "options": [
-          "Suspend auto-clear: route every case to human review",
-          "Lower the review threshold by 0.10"
-        ],
-        "recommended": "Suspend auto-clear: route every case to human review",
-        "overdue_days": 11,
-        "rationale": "High-risk use case: no automated clearance while the model is under review."
-      },
-      "why": [
-        "Lowest weekly AUC 0.61 vs gate 0.70 over 1 week(s); scenario tier is high.",
-        "Severity serious; closure requires sign-off by Process Owner."
-      ],
-      "items": [
-        {
-          "stage": "contain",
-          "name": "Interim model controls",
-          "phase": "contain",
-          "start": "2026-11-15",
-          "end": "2026-11-28",
-          "state": "current",
-          "owner": "Model Owner",
-          "decision": "Which interim control should apply while the model is under review?",
-          "options": [
-            "Suspend auto-clear: route every case to human review",
-            "Lower the review threshold by 0.10"
-          ],
-          "recommended": "Suspend auto-clear: route every case to human review",
-          "recommendation_rationale": "High-risk use case: no automated clearance while the model is under review.",
-          "overdue_days": 11
-        },
-        {
-          "stage": "diagnose",
-          "name": "Diagnosis: data issue vs. concept drift",
-          "phase": "correct",
-          "start": "2026-11-28",
-          "end": "2026-12-03",
-          "state": "planned",
-          "owner": "Model Validation",
-          "decision": "What is causing the performance loss?",
-          "options": [
-            "Upstream data / measurement change - fix the source, then recalibrate",
-            "Real-world relationship changed - retrain on recent validated data",
-            "Model no longer fit for purpose - retire to manual process"
-          ],
-          "recommended": "Real-world relationship changed - retrain on recent validated data",
-          "recommendation_rationale": "No input drift detected - the outcome relationship has likely changed; retrain.",
-          "overdue_days": 0
-        },
-        {
-          "stage": "remediate",
-          "name": "Recalibrate / retrain under change control",
-          "phase": "prevent",
-          "start": "2026-12-03",
-          "end": "2026-12-13",
-          "state": "planned",
-          "owner": "Model Owner",
-          "decision": "Did the candidate model pass the release gate?",
-          "options": [
-            "Gate passed - submit for independent validation",
-            "Gate failed - return to diagnosis"
-          ],
-          "recommended": null,
-          "recommendation_rationale": null,
-          "overdue_days": 0
-        },
-        {
-          "stage": "validate",
-          "name": "Independent validation + shadow run (2 weeks)",
-          "phase": "assure",
-          "start": "2026-12-13",
-          "end": "2026-12-27",
-          "state": "planned",
-          "owner": "Model Validation",
-          "decision": "Does the shadow run confirm performance on live data?",
-          "options": [
-            "Confirmed - recommend redeployment",
-            "Not confirmed"
-          ],
-          "recommended": null,
-          "recommendation_rationale": null,
-          "overdue_days": 0
-        },
-        {
-          "stage": "signoff",
-          "name": "Redeployment / closure sign-off",
-          "phase": "assure",
-          "start": "2026-12-27",
-          "end": "2026-12-29",
-          "state": "planned",
-          "owner": "Process Owner",
-          "decision": "Approve redeployment and close the review?",
-          "options": [
-            "Approve and close",
-            "Keep interim controls; accept residual risk"
-          ],
-          "recommended": null,
-          "recommendation_rationale": null,
-          "overdue_days": 0
-        }
-      ]
-    },
-    {
       "issue_id": "ISS-0009",
       "subject": "SUP-007",
       "title": "Supplier SUP-007: event rate 47% vs 13% baseline",
@@ -809,130 +810,6 @@
       ]
     },
     {
-      "issue_id": "ISS-0010",
-      "subject": "manufacturing-model",
-      "title": "Manufacturing supplier quality model: performance degradation evidenced in 1 week(s)",
-      "scenario": "manufacturing",
-      "severity": "serious",
-      "status": "open",
-      "pathway": "Model risk review (SR 11-7 effective challenge)",
-      "authority": "Process Owner",
-      "escalated": false,
-      "opened": "2026-11-15",
-      "contain_due": "2026-11-20",
-      "correct_due": "2027-01-14",
-      "forecast_corrected": "2026-12-13",
-      "forecast_completion": "2026-12-29",
-      "schedule": "on_track",
-      "days_late": 0,
-      "depends_on": [],
-      "next_decision": {
-        "stage": "Interim model controls",
-        "question": "Which interim control should apply while the model is under review?",
-        "owner": "Model Owner",
-        "due": "2026-11-28",
-        "options": [
-          "Suspend auto-clear: route every case to human review",
-          "Lower the review threshold by 0.10"
-        ],
-        "recommended": "Lower the review threshold by 0.10",
-        "overdue_days": 11,
-        "rationale": "Limited-risk use case: widen the human-review net rather than stop the model."
-      },
-      "why": [
-        "Lowest weekly AUC 0.57 vs gate 0.70 over 1 week(s); scenario tier is limited.",
-        "Severity serious; closure requires sign-off by Process Owner."
-      ],
-      "items": [
-        {
-          "stage": "contain",
-          "name": "Interim model controls",
-          "phase": "contain",
-          "start": "2026-11-15",
-          "end": "2026-11-28",
-          "state": "current",
-          "owner": "Model Owner",
-          "decision": "Which interim control should apply while the model is under review?",
-          "options": [
-            "Suspend auto-clear: route every case to human review",
-            "Lower the review threshold by 0.10"
-          ],
-          "recommended": "Lower the review threshold by 0.10",
-          "recommendation_rationale": "Limited-risk use case: widen the human-review net rather than stop the model.",
-          "overdue_days": 11
-        },
-        {
-          "stage": "diagnose",
-          "name": "Diagnosis: data issue vs. concept drift",
-          "phase": "correct",
-          "start": "2026-11-28",
-          "end": "2026-12-03",
-          "state": "planned",
-          "owner": "Model Validation",
-          "decision": "What is causing the performance loss?",
-          "options": [
-            "Upstream data / measurement change - fix the source, then recalibrate",
-            "Real-world relationship changed - retrain on recent validated data",
-            "Model no longer fit for purpose - retire to manual process"
-          ],
-          "recommended": "Real-world relationship changed - retrain on recent validated data",
-          "recommendation_rationale": "No input drift detected - the outcome relationship has likely changed; retrain.",
-          "overdue_days": 0
-        },
-        {
-          "stage": "remediate",
-          "name": "Recalibrate / retrain under change control",
-          "phase": "prevent",
-          "start": "2026-12-03",
-          "end": "2026-12-13",
-          "state": "planned",
-          "owner": "Model Owner",
-          "decision": "Did the candidate model pass the release gate?",
-          "options": [
-            "Gate passed - submit for independent validation",
-            "Gate failed - return to diagnosis"
-          ],
-          "recommended": null,
-          "recommendation_rationale": null,
-          "overdue_days": 0
-        },
-        {
-          "stage": "validate",
-          "name": "Independent validation + shadow run (2 weeks)",
-          "phase": "assure",
-          "start": "2026-12-13",
-          "end": "2026-12-27",
-          "state": "planned",
-          "owner": "Model Validation",
-          "decision": "Does the shadow run confirm performance on live data?",
-          "options": [
-            "Confirmed - recommend redeployment",
-            "Not confirmed"
-          ],
-          "recommended": null,
-          "recommendation_rationale": null,
-          "overdue_days": 0
-        },
-        {
-          "stage": "signoff",
-          "name": "Redeployment / closure sign-off",
-          "phase": "assure",
-          "start": "2026-12-27",
-          "end": "2026-12-29",
-          "state": "planned",
-          "owner": "Process Owner",
-          "decision": "Approve redeployment and close the review?",
-          "options": [
-            "Approve and close",
-            "Keep interim controls; accept residual risk"
-          ],
-          "recommended": null,
-          "recommendation_rationale": null,
-          "overdue_days": 0
-        }
-      ]
-    },
-    {
       "issue_id": "ISS-0004",
       "subject": "daily_volume",
       "title": "Healthcare quality management: ingestion volume anomaly (2 day(s))",
@@ -1020,7 +897,7 @@
       ]
     },
     {
-      "issue_id": "ISS-0007",
+      "issue_id": "ISS-0006",
       "subject": "device_risk_score",
       "title": "Financial risk intelligence: input distribution shift on device_risk_score for 5 week(s) - investigate",
       "scenario": "finance",
@@ -1051,7 +928,7 @@
       },
       "why": [
         "Distribution shift is not by itself evidence of model failure; no performance degradation has been evidenced on labelled outcomes.",
-        "PSI 5.75 on device_risk_score for 5 week(s) since 2026-08-24.",
+        "PSI 5.95 on device_risk_score for 5 week(s) since 2026-08-24.",
         "Severity watch; closure requires sign-off by Process Owner."
       ],
       "items": [
@@ -1123,7 +1000,7 @@
       ]
     },
     {
-      "issue_id": "ISS-0011",
+      "issue_id": "ISS-0010",
       "subject": "cpk",
       "title": "Manufacturing supplier quality: input distribution shift on cpk for 4 week(s) - investigate",
       "scenario": "manufacturing",
@@ -1226,7 +1103,7 @@
       ]
     },
     {
-      "issue_id": "ISS-0012",
+      "issue_id": "ISS-0011",
       "subject": "daily_volume",
       "title": "Manufacturing supplier quality: ingestion volume anomaly (2 day(s))",
       "scenario": "manufacturing",
@@ -1351,14 +1228,35 @@
         "due": "2026-12-08"
       },
       {
-        "issue_id": "ISS-0013",
+        "issue_id": "ISS-0007",
+        "milestone": "Interim protection for the affected group",
+        "phase": "contain",
+        "owner": "Model Owner",
+        "due": "2026-11-28"
+      },
+      {
+        "issue_id": "ISS-0007",
+        "milestone": "Root cause: measurement, representation or label bias",
+        "phase": "correct",
+        "owner": "Responsible AI Lead",
+        "due": "2026-12-05"
+      },
+      {
+        "issue_id": "ISS-0007",
+        "milestone": "Mitigation under change control",
+        "phase": "prevent",
+        "owner": "Model Owner",
+        "due": "2026-12-19"
+      },
+      {
+        "issue_id": "ISS-0012",
         "milestone": "Add pipeline control (FK / tombstone propagation)",
         "phase": "prevent",
         "owner": "Data Platform",
         "due": "2026-11-29"
       },
       {
-        "issue_id": "ISS-0013",
+        "issue_id": "ISS-0012",
         "milestone": "Closure sign-off",
         "phase": "assure",
         "owner": "Executive Risk Committee",
@@ -1393,67 +1291,11 @@
         "due": "2026-12-12"
       },
       {
-        "issue_id": "ISS-0006",
-        "milestone": "Interim model controls",
-        "phase": "contain",
-        "owner": "Model Owner",
-        "due": "2026-11-28"
-      },
-      {
-        "issue_id": "ISS-0006",
-        "milestone": "Diagnosis: data issue vs. concept drift",
-        "phase": "correct",
-        "owner": "Model Validation",
-        "due": "2026-12-03"
-      },
-      {
-        "issue_id": "ISS-0006",
-        "milestone": "Recalibrate / retrain under change control",
-        "phase": "prevent",
-        "owner": "Model Owner",
-        "due": "2026-12-13"
-      },
-      {
-        "issue_id": "ISS-0006",
-        "milestone": "Independent validation + shadow run (2 weeks)",
-        "phase": "assure",
-        "owner": "Model Validation",
-        "due": "2026-12-27"
-      },
-      {
         "issue_id": "ISS-0009",
         "milestone": "Permanent corrective action (D5-D7)",
         "phase": "prevent",
         "owner": "Supplier + Procurement",
         "due": "2026-12-15"
-      },
-      {
-        "issue_id": "ISS-0010",
-        "milestone": "Interim model controls",
-        "phase": "contain",
-        "owner": "Model Owner",
-        "due": "2026-11-28"
-      },
-      {
-        "issue_id": "ISS-0010",
-        "milestone": "Diagnosis: data issue vs. concept drift",
-        "phase": "correct",
-        "owner": "Model Validation",
-        "due": "2026-12-03"
-      },
-      {
-        "issue_id": "ISS-0010",
-        "milestone": "Recalibrate / retrain under change control",
-        "phase": "prevent",
-        "owner": "Model Owner",
-        "due": "2026-12-13"
-      },
-      {
-        "issue_id": "ISS-0010",
-        "milestone": "Independent validation + shadow run (2 weeks)",
-        "phase": "assure",
-        "owner": "Model Validation",
-        "due": "2026-12-27"
       },
       {
         "issue_id": "ISS-0004",
@@ -1477,28 +1319,56 @@
         "due": "2026-12-04"
       },
       {
-        "issue_id": "ISS-0007",
+        "issue_id": "ISS-0006",
         "milestone": "Investigate the shift; hold automated retraining",
         "phase": "contain",
         "owner": "Data Owner",
         "due": "2026-11-28"
       },
       {
-        "issue_id": "ISS-0007",
+        "issue_id": "ISS-0006",
         "milestone": "Source reconciliation with the system owner",
         "phase": "correct",
         "owner": "Data Owner",
         "due": "2026-12-05"
       },
       {
-        "issue_id": "ISS-0007",
+        "issue_id": "ISS-0006",
         "milestone": "Update data contract + drift alert",
         "phase": "prevent",
         "owner": "Data Platform",
         "due": "2026-12-10"
       },
       {
-        "issue_id": "ISS-0007",
+        "issue_id": "ISS-0006",
+        "milestone": "Closure sign-off",
+        "phase": "assure",
+        "owner": "Process Owner",
+        "due": "2026-12-12"
+      },
+      {
+        "issue_id": "ISS-0010",
+        "milestone": "Investigate the shift; hold automated retraining",
+        "phase": "contain",
+        "owner": "Data Owner",
+        "due": "2026-11-28"
+      },
+      {
+        "issue_id": "ISS-0010",
+        "milestone": "Source reconciliation with the system owner",
+        "phase": "correct",
+        "owner": "Data Owner",
+        "due": "2026-12-05"
+      },
+      {
+        "issue_id": "ISS-0010",
+        "milestone": "Update data contract + drift alert",
+        "phase": "prevent",
+        "owner": "Data Platform",
+        "due": "2026-12-10"
+      },
+      {
+        "issue_id": "ISS-0010",
         "milestone": "Closure sign-off",
         "phase": "assure",
         "owner": "Process Owner",
@@ -1506,48 +1376,20 @@
       },
       {
         "issue_id": "ISS-0011",
-        "milestone": "Investigate the shift; hold automated retraining",
-        "phase": "contain",
-        "owner": "Data Owner",
-        "due": "2026-11-28"
-      },
-      {
-        "issue_id": "ISS-0011",
-        "milestone": "Source reconciliation with the system owner",
-        "phase": "correct",
-        "owner": "Data Owner",
-        "due": "2026-12-05"
-      },
-      {
-        "issue_id": "ISS-0011",
-        "milestone": "Update data contract + drift alert",
-        "phase": "prevent",
-        "owner": "Data Platform",
-        "due": "2026-12-10"
-      },
-      {
-        "issue_id": "ISS-0011",
-        "milestone": "Closure sign-off",
-        "phase": "assure",
-        "owner": "Process Owner",
-        "due": "2026-12-12"
-      },
-      {
-        "issue_id": "ISS-0012",
         "milestone": "Triage volume anomaly",
         "phase": "contain",
         "owner": "Data Platform",
         "due": "2026-11-28"
       },
       {
-        "issue_id": "ISS-0012",
+        "issue_id": "ISS-0011",
         "milestone": "Deduplicate and add idempotent load key",
         "phase": "correct",
         "owner": "Data Platform",
         "due": "2026-12-03"
       },
       {
-        "issue_id": "ISS-0012",
+        "issue_id": "ISS-0011",
         "milestone": "Closure sign-off",
         "phase": "assure",
         "owner": "Process Owner",
@@ -1584,11 +1426,18 @@
         "due": "2026-12-29"
       },
       {
-        "issue_id": "ISS-0006",
-        "milestone": "Redeployment / closure sign-off",
+        "issue_id": "ISS-0007",
+        "milestone": "Independent validation incl. legal / compliance review",
         "phase": "assure",
-        "owner": "Process Owner",
+        "owner": "Model Validation + Compliance",
         "due": "2026-12-29"
+      },
+      {
+        "issue_id": "ISS-0007",
+        "milestone": "Closure sign-off",
+        "phase": "assure",
+        "owner": "Executive Risk Committee",
+        "due": "2026-12-31"
       },
       {
         "issue_id": "ISS-0009",
@@ -1603,13 +1452,6 @@
         "phase": "assure",
         "owner": "Process Owner",
         "due": "2027-01-15"
-      },
-      {
-        "issue_id": "ISS-0010",
-        "milestone": "Redeployment / closure sign-off",
-        "phase": "assure",
-        "owner": "Process Owner",
-        "due": "2026-12-29"
       }
     ],
     "61-90 days": [
@@ -1646,18 +1488,18 @@
     ]
   },
   "summary": {
-    "active": 12,
+    "active": 11,
     "by_severity": {
-      "critical": 4,
-      "serious": 4,
+      "critical": 5,
+      "serious": 2,
       "watch": 4
     },
-    "decisions_due_7d": 11,
+    "decisions_due_7d": 10,
     "at_risk": 1,
     "escalated": 0,
-    "overdue_decisions": 9,
-    "containment_overdue": 8,
-    "exec_signoffs": 4,
+    "overdue_decisions": 8,
+    "containment_overdue": 7,
+    "exec_signoffs": 5,
     "closed": 1,
     "recommendation_adoption": 0.8
   }

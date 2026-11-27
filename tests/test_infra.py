@@ -50,10 +50,17 @@ def test_no_secrets_in_catalog_files():
 
 def test_workflow_and_compose_files_are_valid_yaml():
     yaml = __import__("yaml")
+
+    class ComposeLoader(yaml.SafeLoader):
+        """SafeLoader plus Docker Compose's merge-control tags (!reset, !override)."""
+
+    for tag in ("!reset", "!override"):
+        ComposeLoader.add_constructor(tag, lambda loader, node: None if isinstance(node, yaml.ScalarNode)
+                                      else loader.construct_object(node, deep=True))
     files = [*ROOT.glob(".github/workflows/*.yml"), *ROOT.glob("docker-compose*.yml")]
     assert len(files) >= 4
     for f in files:
-        doc = yaml.safe_load(f.read_text())
+        doc = yaml.load(f.read_text(), Loader=ComposeLoader)  # noqa: S506 - SafeLoader subclass
         assert isinstance(doc, dict), f
         if ".github" in str(f):
             assert "jobs" in doc and all("runs-on" in j for j in doc["jobs"].values()), f

@@ -53,7 +53,8 @@ h2 { font-size: 15px; margin: 0 0 4px; }
 .pill { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--ink-2); margin-left: auto; white-space: nowrap; }
 dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 12px 0 0; }
 dt { color: var(--ink-2); }
-dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; min-width: 0; }
+dd .status { white-space: normal; }
 .status { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .st-good .dot { background: var(--good); } .st-warn .dot { background: var(--warn); }
@@ -164,6 +165,12 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
     </div>
   </section>
 
+  <div class="card full">
+    <h2>Fairness monitoring &middot; production window</h2>
+    <p class="sub">Each group vs. the largest group. A disparity fails only when it is outside tolerance <em>and</em> its multiple-comparison-corrected interval excludes parity. Attributes are synthetic and evaluation-only.</p>
+    <div class="scroll" id="fairness"></div>
+  </div>
+
   <section class="grid two">
     <div class="card">
       <h2>Risks requiring a decision</h2>
@@ -222,7 +229,7 @@ function render() {
     ["Adverse events caught by AI-assisted review", pct(sum("events_caught"), sum("events")), `${fmt(sum("events_caught"))} of ${fmt(sum("events"))} in the production window`],
     ["Cases routed to review or inspection", pct(sum("routed"), sum("scored")), `${fmt(sum("scored") - sum("routed"))} of ${fmt(sum("scored"))} cleared without manual work`],
     ["Data quality controls passing", pct(dqPass, dqAll), `${dqPass} of ${dqAll} controls, latest run`],
-    ["Models within gate this week", `${inGate} / ${SC.length}`, "AUC ≥ 0.70 and drift PSI ≤ 0.25"],
+    ["Models with evidenced performance degradation", `${degraded} / ${SC.length}`, `on labelled outcomes this period; ${shifted} input shift(s) under investigation`],
     ["Human decisions pending", fmt(sum("pending_reviews")), `${fmt(sum("decided_reviews"))} decided, ${fmt(sum("overrides"))} model overrides`],
   ];
   $("tiles").innerHTML = tiles.map(([l, v, n]) => `<div class="card tile"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="note">${esc(n)}</div></div>`).join("");
@@ -232,7 +239,8 @@ function render() {
     const s = S[k], L = latest[k] || {};
     const lo = (L.auc ?? 0) - 1.96 * (L.auc_se ?? 0), hi = (L.auc ?? 0) + 1.96 * (L.auc_se ?? 0);
     const ci = `${(L.auc ?? 0).toFixed(2)} (95% CI ${lo.toFixed(2)}\u2013${Math.min(hi, 1).toFixed(2)})`;
-    const auc = s.performance_alerts.length ? status("critical", ci + " \u00b7 degraded") : status("good", ci);
+    const latestDegraded = s.performance_alerts.some((a) => (a.window_start || "").slice(0, 10) === (L.window_start || "").slice(0, 10));
+    const auc = latestDegraded ? status("critical", ci + " \u00b7 degraded") : status("good", ci);
     const psi = L.psi_drift_feature > 0.25 ? status("warn", L.psi_drift_feature.toFixed(2) + " \u00b7 investigate") : status("good", (L.psi_drift_feature ?? 0).toFixed(2));
     const rec = s.recurring.length ? status("warn", s.recurring.map((r) => r.unit_id).join(", ")) : status("good", "none");
     return `<article class="card" data-scenario="${k}">
@@ -242,6 +250,7 @@ function render() {
         <dt>Release gate (${esc(s.model_version.split("-").slice(1, 2))})</dt><dd>${s.gate_passed ? status("good", "passed") : status("critical", "blocked")}</dd>
         <dt>Holdout AUC</dt><dd>${s.holdout_auc.toFixed(2)}</dd>
         <dt>Latest weekly AUC</dt><dd>${auc}</dd>
+        <dt>Weeks with evidenced degradation</dt><dd>${s.performance_alerts.length ? status("critical", String(s.performance_alerts.length)) : status("good", "none")}</dd>
         <dt>Input shift (PSI) &middot; ${esc(L.drift_feature || "")}</dt><dd>${psi}</dd>
         <dt>Events caught</dt><dd>${pct(s.events_caught, s.events)} <span class="muted">(${s.events_caught}/${s.events})</span></dd>
         <dt>Reviews pending / decided</dt><dd>${s.pending_reviews} / ${s.decided_reviews}</dd>
@@ -282,6 +291,19 @@ function render() {
   const order = { critical: 0, serious: 1, warn: 2 };
   risks.sort((a, b) => order[a[0]] - order[b[0]]);
   const label = { critical: "Critical", serious: "Serious", warn: "Watch" };
+  $("risks").innerHTML = risks.slice(0, 8).map(([lvl, what, why]) => `<div class="risk">${status(lvl, label[lvl])}<div class="what">${esc(what)}</div><div class="why">${esc(why)}</div></div>`).join("") || "<p class='muted'>No open risks.</p>";
+
+  // ---- fairness
+  const fmt3 = (v, d = 2) => v == null ? "\u2013" : (v > 0 && d === 2 ? "+" : "") + Number(v).toFixed(d);
+  const fstat = { pass: status("good", "within tolerance"), fail: status("critical", "disparity"), insufficient_data: status("warn", "insufficient data") };
+  $("fairness").innerHTML = `<table><thead><tr><th>Scenario</th><th>Attribute</th><th>Group (vs ref.)</th><th class="num">n</th><th class="num">Selection ratio</th><th class="num">TPR gap</th><th class="num">FPR gap (corrected CI)</th><th>Status</th></tr></thead><tbody>${
+    (K.fairness || []).map((r) => `<tr><td>${SHORT[r.scenario]}</td><td>${esc(r.attribute)}</td><td>${esc(r.group_value)} <span class="muted">vs ${esc(r.reference_group)}</span></td>
+      <td class="num">${r.n}</td><td class="num">${r.selection_ratio == null ? "\u2013" : Number(r.selection_ratio).toFixed(2)}</td>
+      <td class="num">${fmt3(r.tpr_gap)}</td><td class="num">${fmt3(r.fpr_gap)}${r.fpr_gap_lo == null ? "" : ` <span class="muted">(${fmt3(r.fpr_gap_lo)}..${fmt3(r.fpr_gap_hi)})</span>`}</td>
+      <td>${fstat[r.status] || esc(r.status)}</td></tr>`).join("")}</tbody></table>`;
+  for (const r of (K.fairness || []).filter((x) => x.status === "fail"))
+    risks.push(["critical", `${SHORT[r.scenario]}: fairness disparity by ${r.attribute} (${r.group_value})`, `${r.reasons}. Route the group to human review; investigate measurement bias.`]);
+  risks.sort((a, b) => order[a[0]] - order[b[0]]);
   $("risks").innerHTML = risks.slice(0, 8).map(([lvl, what, why]) => `<div class="risk">${status(lvl, label[lvl])}<div class="what">${esc(what)}</div><div class="why">${esc(why)}</div></div>`).join("") || "<p class='muted'>No open risks.</p>";
 
   // ---- flaky tests

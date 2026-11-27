@@ -24,6 +24,7 @@ from sklearn.metrics import brier_score_loss, precision_score, recall_score, roc
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
+from aiqf import fairness
 from aiqf.scenarios import Scenario, policies, scenario_policy
 
 
@@ -107,7 +108,7 @@ def _metrics(y: np.ndarray, p: np.ndarray, threshold: float) -> dict:
     }
 
 
-def train(df: pd.DataFrame, sc: Scenario, out_dir: Path) -> dict:
+def train(df: pd.DataFrame, sc: Scenario, out_dir: Path, attributes: pd.DataFrame | None = None) -> dict:
     """Time-based split: first 60% of days train, next 20% holdout (gate), last 20% is 'production'."""
     clean, lineage = validate_for_training(df, sc)
     days = pd.to_datetime(clean[sc.date_col])
@@ -125,6 +126,14 @@ def train(df: pd.DataFrame, sc: Scenario, out_dir: Path) -> dict:
     metrics["brier"] = round(float(brier_score_loss(ho[sc.target], _prevalence_correct(p_ho, tr[sc.target].mean()))), 4)
     psis = {f: round(psi(tr[f].to_numpy(float), ho[f].to_numpy(float)), 4) for f in sc.feature_names}
     gate = evaluate_gate(metrics, psis, len(ho))
+    fairness_holdout = None
+    if attributes is not None and sc.eval_attributes:
+        # Attributes are joined for evaluation only; the model never sees them.
+        ho_attr = ho.merge(attributes, on=sc.id_col, how="left", validate="many_to_one")
+        fm = fairness.evaluate(ho_attr, sc, p_ho, thr, "holdout")
+        gate.checks["fairness"] = fairness.gate(fm)
+        gate.passed = gate.passed and gate.checks["fairness"]["passed"]
+        fairness_holdout = json.loads(fm.to_json(orient="records"))
 
     data_hash = hashlib.sha256(pd.util.hash_pandas_object(tr[sc.columns], index=False).values.tobytes()).hexdigest()
     version = f"{sc.key}-v{datetime.now(UTC).replace(tzinfo=None):%Y%m%d}-{data_hash[:8]}"
@@ -152,6 +161,7 @@ def train(df: pd.DataFrame, sc: Scenario, out_dir: Path) -> dict:
             ((n, round(float(c), 4)) for n, c in zip(names, coefs, strict=True)),
             key=lambda kv: -abs(kv[1]))[:8])},
         "release_gate": asdict(gate),
+        "fairness_holdout": fairness_holdout,
         "regulatory_refs": scenario_policy(sc.key)["regulatory_refs"],
     }
     target = out_dir / sc.key
@@ -182,7 +192,8 @@ def load(model_dir: Path, scenario: str) -> dict | None:
     return joblib.load(path) if path.exists() else None
 
 
-def score_and_monitor(df: pd.DataFrame, sc: Scenario, bundle: dict, seed: int = 3) -> tuple[pd.DataFrame, pd.DataFrame]:
+def score_and_monitor(df: pd.DataFrame, sc: Scenario, bundle: dict, seed: int = 3,
+                      attributes: pd.DataFrame | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Batch-score every validated record (predictions) and compute weekly monitoring windows."""
     model, card = bundle["model"], bundle["card"]
     clean, _ = validate_for_training(df, sc)
@@ -223,6 +234,7 @@ def score_and_monitor(df: pd.DataFrame, sc: Scenario, bundle: dict, seed: int = 
         rows.append({
             "scenario": sc.key, "model_version": card["model_version"], "window_start": w.date(),
             "rows": len(y), "n_events": n_events, "auc": m["auc"],
+            "baseline_auc": card["holdout_metrics"]["auc"],  # holdout: far larger sample than one weekly window
             "auc_se": round(auc_standard_error(m["auc"], n_events, len(y) - n_events), 4),
             "brier": round(float(brier_score_loss(
                 y, _prevalence_correct(pw, card["train_prevalence"]))), 4),
@@ -231,4 +243,11 @@ def score_and_monitor(df: pd.DataFrame, sc: Scenario, bundle: dict, seed: int = 
             "psi_drift_feature": round(psi(ref, clean.loc[idx, sc.drift_feature].to_numpy(float)), 4),
             "drift_feature": sc.drift_feature,
         })
-    return preds, pd.DataFrame(rows)
+    # Production-window fairness (after the holdout used by the release gate).
+    fair = pd.DataFrame()
+    if attributes is not None and sc.eval_attributes:
+        prod_mask = (days > pd.Timestamp(card["holdout_window"][1])).to_numpy()
+        prod = clean[prod_mask].merge(attributes, on=sc.id_col, how="left", validate="many_to_one")
+        fair = fairness.evaluate(prod, sc, p[prod_mask], thr, "production")
+        fair["model_version"] = card["model_version"]
+    return preds, pd.DataFrame(rows), fair

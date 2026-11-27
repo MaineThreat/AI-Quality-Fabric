@@ -37,3 +37,15 @@ auditor  = ["read", "audit"]
 service  = ["predict"]
 risk_owner = ["read", "resolve"]               # stage decisions on resolution pathways
 executive  = ["read", "resolve", "signoff"]    # closure of critical issues
+
+[fairness]
+# Group fairness tolerances (see docs/governance/fairness-evaluation.md). Which metrics bind is a policy choice:
+# when base rates differ between groups, selection-rate parity and error-rate parity cannot all hold at once.
+min_selection_ratio = 0.80   # 4/5ths rule, applied both ways (0.80 .. 1.25)
+max_tpr_gap = 0.10           # equal opportunity: adverse events caught
+max_fpr_gap = 0.10           # equalised odds (FP side): non-events flagged
+min_group_size = 50          # smaller groups -> "insufficient_data", never a silent pass
+min_group_events = 10        # minimum events in both groups before TPR is judged
+min_group_negatives = 30     # minimum non-events in both groups before FPR is judged
+bootstrap_reps = 4000        # percentile bootstrap draws per comparison
+familywise_alpha = 0.05      # Bonferroni-corrected across all comparisons in one evaluation

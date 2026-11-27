@@ -34,7 +34,8 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-x))
 
 
-def _features(key: str, n: int, rng: np.random.Generator, drift: np.ndarray) -> tuple[dict, np.ndarray]:
+def _features(key: str, n: int, rng: np.random.Generator, drift: np.ndarray,
+              attrs: dict[str, np.ndarray] | None = None) -> tuple[dict, np.ndarray]:
     """Return feature columns and the latent risk logit for one scenario."""
     if key == "healthcare":
         age = rng.normal(64, 15, n).clip(18, 101).round()
@@ -56,8 +57,11 @@ def _features(key: str, n: int, rng: np.random.Generator, drift: np.ndarray) -> 
         xborder = rng.binomial(1, 0.12, n)
         logit = (-5.0 + 0.35 * np.log1p(amount) + 0.35 * velocity + 6.0 * device
                  - 0.0004 * acct_age + 1.1 * xborder)
-        # Measurement drift: the device-intelligence vendor recalibrated its score upward.
-        device_obs = (device + drift * rng.uniform(0.15, 0.35, n)).clip(0, 1).round(3)
+        # Measurement drift: the device-intelligence vendor recalibrated its score upward - and, as a planted
+        # fairness defect, inflated it further for older customers (legacy devices). True fraud risk is
+        # unaffected, so this shows up as a higher false-positive rate for that group in production only.
+        older = (attrs or {}).get("age_band", np.array([""] * n)) == "55+"
+        device_obs = (device + drift * rng.uniform(0.15, 0.35, n) + drift * older * 0.25).clip(0, 1).round(3)
         cols = dict(amount=amount, velocity_1h=velocity, device_risk_score=device_obs, account_age_days=acct_age,
                     cross_border=xborder)
     else:
@@ -75,16 +79,23 @@ def _features(key: str, n: int, rng: np.random.Generator, drift: np.ndarray) -> 
     return cols, logit
 
 
-def generate_scenario(sc: Scenario, n: int = 3000, seed: int = 7) -> tuple[pd.DataFrame, pd.DataFrame]:
+def generate_scenario(sc: Scenario, n: int = 3000, seed: int = 7) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     rng = np.random.default_rng(seed + zlib.crc32(sc.key.encode()) % 1000)
     day_offsets = np.sort(rng.integers(0, DAYS, n))
     drift = (day_offsets >= DAYS - 30).astype(float)
 
-    cols, logit = _features(sc.key, n, rng, drift)
+    # Evaluation-only attributes come from a separate random stream so the operational data is unchanged.
+    attr_rng = np.random.default_rng(seed + 7919 + zlib.crc32(sc.key.encode()) % 1000)
+    attrs = {name: attr_rng.choice(groups, n, p=shares) for name, (groups, shares) in sc.eval_attributes.items()
+             if name != "supplier_size"}
+    cols, logit = _features(sc.key, n, rng, drift, attrs)
     prefix = {"healthcare": "FAC", "finance": "MER", "manufacturing": "SUP"}[sc.key]
     n_units = 12
     units = np.array([f"{prefix}-{i:03d}" for i in range(1, n_units + 1)])
     unit = units[rng.integers(0, n_units, n)]
+    if "supplier_size" in sc.eval_attributes:  # an attribute of the supplier, not of the lot
+        size_of = {u: ("small", "medium", "large")[i * 3 // n_units] for i, u in enumerate(units)}
+        attrs["supplier_size"] = np.array([size_of[u] for u in unit])
 
     # Problem unit: defect/incident spike in the last 45 days (recurring-defect scenario).
     problem = f"{prefix}-007"
@@ -99,6 +110,7 @@ def generate_scenario(sc: Scenario, n: int = 3000, seed: int = 7) -> tuple[pd.Da
         **cols,
         sc.category: rng.choice(sc.categories, n),
         sc.target: y,
+        **attrs,
     })
 
     # Volume anomaly: duplicate ~one day's traffic on day 120 (e.g. replayed batch).
@@ -120,6 +132,11 @@ def generate_scenario(sc: Scenario, n: int = 3000, seed: int = 7) -> tuple[pd.Da
     dups = df.sample(int(0.003 * len(df)), random_state=seed)  # uniqueness
     df = pd.concat([df, dups], ignore_index=True).sort_values(sc.date_col, kind="stable").reset_index(drop=True)
 
+    # Split the evaluation attributes into their own restricted table.
+    names = list(sc.eval_attributes)
+    attributes = df[[sc.id_col, *names]].drop_duplicates(sc.id_col).reset_index(drop=True)
+    df = df.drop(columns=names)
+
     org = pd.DataFrame({
         "unit_id": units,
         "scenario": sc.key,
@@ -127,7 +144,7 @@ def generate_scenario(sc: Scenario, n: int = 3000, seed: int = 7) -> tuple[pd.Da
         "region": [REGIONS[i % len(REGIONS)] for i in range(n_units)],
         "accountable_owner": [f"owner_{sc.key[:3]}_{i % 4}" for i in range(n_units)],
     })
-    return df, org
+    return df, org, attributes
 
 
 def generate_test_history(seed: int = 11, runs: int = 60) -> pd.DataFrame:
@@ -186,10 +203,16 @@ def generate_all(data_dir: Path, n: int = 3000, seed: int = 7) -> dict[str, pd.D
     pg.mkdir(parents=True, exist_ok=True)
     frames, orgs = {}, []
     for sc in SCENARIOS.values():
-        df, org = generate_scenario(sc, n=n, seed=seed)
+        df, org, attributes = generate_scenario(sc, n=n, seed=seed)
         df.to_csv(pg / f"{sc.table}.csv", index=False)
+        attributes.to_csv(pg / f"{sc.attributes_table}.csv", index=False)
         frames[sc.key] = df
         orgs.append(org)
     pd.concat(orgs).to_csv(pg / "org_units.csv", index=False)
     write_parquet(generate_test_history(), data_dir / "lake" / "test_results")
     return frames
+
+
+def load_attributes(data_dir: Path, sc: Scenario) -> pd.DataFrame | None:
+    path = Path(data_dir) / "pg" / f"{sc.attributes_table}.csv"
+    return pd.read_csv(path) if path.exists() else None

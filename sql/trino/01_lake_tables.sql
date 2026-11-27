@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS lake.quality.model_evaluations (
   rows BIGINT,
   n_events BIGINT,
   auc DOUBLE,
+  baseline_auc DOUBLE,
   auc_se DOUBLE,
   brier DOUBLE,
   precision DOUBLE,
@@ -91,3 +92,30 @@ CREATE TABLE IF NOT EXISTS lake.quality.resolution_roadmap (
   end_date DATE
 )
 WITH (external_location = 's3://lake/resolution_roadmap/', format = 'PARQUET');
+
+CREATE TABLE IF NOT EXISTS lake.quality.fairness_metrics (
+  scenario VARCHAR,
+  eval_window VARCHAR,
+  attribute VARCHAR,
+  group_value VARCHAR,
+  reference_group VARCHAR,
+  n BIGINT,
+  events BIGINT,
+  selection_rate DOUBLE,
+  tpr DOUBLE,
+  fpr DOUBLE,
+  status VARCHAR,
+  reasons VARCHAR,
+  selection_ratio DOUBLE,
+  selection_ratio_lo DOUBLE,
+  selection_ratio_hi DOUBLE,
+  tpr_gap DOUBLE,
+  tpr_gap_lo DOUBLE,
+  tpr_gap_hi DOUBLE,
+  fpr_gap DOUBLE,
+  fpr_gap_lo DOUBLE,
+  fpr_gap_hi DOUBLE,
+  comparisons BIGINT,
+  model_version VARCHAR
+)
+WITH (external_location = 's3://lake/fairness_metrics/', format = 'PARQUET');

@@ -49,7 +49,14 @@ class Scenario:
     category: str
     categories: tuple[str, ...]
     drift_feature: str  # feature that shifts in the final 30 days of synthetic data
+    # Evaluation-only attributes for fairness testing: {name: (groups, population shares)}.
+    # SYNTHETIC, neutrally labelled, stored in a separate restricted table and NEVER used as model inputs.
+    eval_attributes: dict = field(default_factory=dict, compare=False)
     extra: dict = field(default_factory=dict, compare=False)
+
+    @property
+    def attributes_table(self) -> str:
+        return f"{self.table}_eval_attributes"
 
     @property
     def feature_names(self) -> list[str]:
@@ -82,6 +89,10 @@ SCENARIOS: dict[str, Scenario] = {
         category="discharge_disposition",
         categories=("home", "home_health", "skilled_nursing", "rehab", "against_advice"),
         drift_feature="comorbidity_index",
+        eval_attributes={
+            "sex": (("female", "male"), (0.52, 0.48)),
+            "ethnicity_group": (("group_a", "group_b", "group_c", "group_d"), (0.55, 0.20, 0.15, 0.10)),
+        },
     ),
     "finance": Scenario(
         key="finance",
@@ -103,6 +114,10 @@ SCENARIOS: dict[str, Scenario] = {
         category="channel",
         categories=("card_present", "ecommerce", "wire", "ach"),
         drift_feature="device_risk_score",
+        eval_attributes={
+            "age_band": (("18-34", "35-54", "55+"), (0.35, 0.40, 0.25)),
+            "sex": (("female", "male"), (0.50, 0.50)),
+        },
     ),
     "manufacturing": Scenario(
         key="manufacturing",
@@ -125,6 +140,9 @@ SCENARIOS: dict[str, Scenario] = {
         category="part_family",
         categories=("casting", "machined", "electronic", "polymer", "fastener"),
         drift_feature="cpk",
+        # Suppliers are organisations, not people: supplier size is a commercial-equity check
+        # (are small suppliers flagged disproportionately?), not a protected characteristic.
+        eval_attributes={"supplier_size": (("small", "medium", "large"), (0.33, 0.34, 0.33))},
     ),
 }
 

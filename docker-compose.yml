@@ -55,9 +55,11 @@ services:
     depends_on: { bootstrap: { condition: service_completed_successfully } }
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres -d enterprise"], interval: 5s, retries: 30 }
 
-  # 3. S3-compatible object storage for the Parquet lake (MinIO; see docker-compose.seaweedfs.yml for an alternative).
+  # 3. S3-compatible object storage for the Parquet lake: MinIO built from its pinned source release
+  #    (infra/minio/Dockerfile explains why no registry image is used). Alternative: docker-compose.seaweedfs.yml.
   objectstore:
-    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    build: infra/minio
+    image: aiqf-minio:RELEASE.2025-04-22T22-12-26Z
     command: server /data --console-address :9001
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:?run aiqf init-secrets}

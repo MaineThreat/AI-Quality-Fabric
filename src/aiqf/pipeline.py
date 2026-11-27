@@ -24,10 +24,10 @@ def step_generate(data_dir: Path, n: int = 3000) -> dict[str, pd.DataFrame]:
     return datagen.generate_all(data_dir, n=n)
 
 
-def step_train(frames: dict[str, pd.DataFrame], model_dir: Path, ledger: Ledger) -> dict[str, dict]:
+def step_train(frames: dict[str, pd.DataFrame], model_dir: Path, ledger: Ledger, data_dir: Path) -> dict[str, dict]:
     cards = {}
     for key, df in frames.items():
-        card = ml.train(df, SCENARIOS[key], model_dir)
+        card = ml.train(df, SCENARIOS[key], model_dir, datagen.load_attributes(data_dir, SCENARIOS[key]))
         gate = card["release_gate"]
         ledger.record("ci-pipeline", "service", "model.released" if gate["passed"] else "model.blocked", key,
                       card["model_version"], {"gate": gate, "metrics": card["holdout_metrics"],
@@ -37,13 +37,20 @@ def step_train(frames: dict[str, pd.DataFrame], model_dir: Path, ledger: Ledger)
 
 
 def step_score(frames: dict[str, pd.DataFrame], model_dir: Path, data_dir: Path) -> None:
-    preds, evals = [], []
+    preds, evals, fair = [], [], []
     for key, df in frames.items():
-        p, e = ml.score_and_monitor(df, SCENARIOS[key], ml.load(model_dir, key))
+        bundle = ml.load(model_dir, key)
+        attrs = datagen.load_attributes(data_dir, SCENARIOS[key])
+        p, e, f = ml.score_and_monitor(df, SCENARIOS[key], bundle, attributes=attrs)
         preds.append(p)
         evals.append(e)
+        holdout = pd.DataFrame(bundle["card"].get("fairness_holdout") or [])
+        if len(holdout):
+            holdout["model_version"] = bundle["card"]["model_version"]
+        fair += [holdout, f]
     datagen.write_parquet(pd.concat(preds, ignore_index=True), data_dir / "lake" / "model_predictions")
     datagen.write_parquet(pd.concat(evals, ignore_index=True), data_dir / "lake" / "model_evaluations")
+    datagen.write_parquet(pd.concat([f for f in fair if len(f)], ignore_index=True), data_dir / "lake" / "fairness_metrics")
 
 
 def step_quality(backend: Backend, data_dir: Path | None, ledger: Ledger) -> tuple[pd.DataFrame, dict]:
@@ -123,7 +130,7 @@ def build_all(data_dir: Path, model_dir: Path, reports_dir: Path, ledger_path: P
         ledger_path.unlink()
     ledger = Ledger(ledger_path)
     frames = step_generate(data_dir, n)
-    cards = step_train(frames, model_dir, ledger)
+    cards = step_train(frames, model_dir, ledger, data_dir)
     step_score(frames, model_dir, data_dir)
     backend = LocalBackend(data_dir)
     dq, details = step_quality(backend, data_dir, ledger)

@@ -424,3 +424,71 @@ decision = "Close the incident?"
 options = [
   { id = "close", label = "Close", next = "resolved" },
 ]
+
+
+[pathways.fairness_review]
+title = "Fairness review (group disparity)"
+finding = "fairness_disparity"
+scenarios = ["healthcare", "finance", "manufacturing"]
+
+[[pathways.fairness_review.stages]]
+key = "contain"
+phase = "contain"
+name = "Interim protection for the affected group"
+owner = "Model Owner"
+days = 1
+decision = "How should automated outcomes for the affected group be handled during the review?"
+options = [
+  { id = "route_group_to_review", label = "Route every case in the affected group to human review", next = "diagnose" },
+  { id = "monitor_only", label = "Continue with enhanced monitoring (requires documented justification)", next = "diagnose" },
+]
+
+[[pathways.fairness_review.stages]]
+key = "diagnose"
+phase = "correct"
+name = "Root cause: measurement, representation or label bias"
+owner = "Responsible AI Lead"
+days = 7
+decision = "What is the most likely source of the disparity?"
+options = [
+  { id = "measurement_bias", label = "An input is measured differently for the group - fix the source", next = "mitigate" },
+  { id = "representation", label = "Under-representation in training data - rebalance and retrain", next = "mitigate" },
+  { id = "label_bias", label = "Historical outcome labels are biased - revise the target definition", next = "mitigate" },
+  { id = "legitimate_difference", label = "Difference reflects a documented, lawful risk factor - escalate for legal review", next = "escalate" },
+]
+
+[[pathways.fairness_review.stages]]
+key = "mitigate"
+phase = "prevent"
+name = "Mitigation under change control"
+owner = "Model Owner"
+days = 14
+decision = "Does the candidate model pass the release gate, including the fairness check?"
+options = [
+  { id = "passed", label = "Gate passed on a fresh holdout", next = "validate" },
+  { id = "failed", label = "Gate failed - return to diagnosis", next = "diagnose" },
+]
+
+[[pathways.fairness_review.stages]]
+key = "validate"
+phase = "assure"
+name = "Independent validation incl. legal / compliance review"
+owner = "Model Validation + Compliance"
+days = 10
+decision = "Is the mitigation confirmed on live data and acceptable to compliance?"
+options = [
+  { id = "confirmed", label = "Confirmed", next = "signoff" },
+  { id = "rejected", label = "Not confirmed", next = "mitigate" },
+]
+
+[[pathways.fairness_review.stages]]
+key = "signoff"
+phase = "assure"
+name = "Closure sign-off"
+owner = "@authority"
+days = 2
+decision = "Close the fairness review?"
+options = [
+  { id = "close", label = "Close", next = "resolved" },
+  { id = "accept_risk", label = "Accept residual disparity with documented justification and monitoring", next = "accepted_risk" },
+]
