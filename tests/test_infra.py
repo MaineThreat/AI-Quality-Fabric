@@ -64,3 +64,12 @@ def test_workflow_and_compose_files_are_valid_yaml():
         assert isinstance(doc, dict), f
         if ".github" in str(f):
             assert "jobs" in doc and all("runs-on" in j for j in doc["jobs"].values()), f
+            # shell: bash => -eo pipefail; without it `cmd | tee` hides failures (assurance finding)
+            assert doc.get("defaults", {}).get("run", {}).get("shell") == "bash", f"{f.name}: set defaults.run.shell"
+
+
+def test_user_selectors_precede_source_selectors_in_resource_groups():
+    """Selectors match in order: ml_service must not be captured by the generic pipeline source selector."""
+    sel = json.loads((ROOT / "infra/trino/etc/resource-groups.json").read_text())["selectors"]
+    ml = next(i for i, s in enumerate(sel) if s.get("user") == "ml_service")
+    assert all(ml < i for i, s in enumerate(sel) if "source" in s)

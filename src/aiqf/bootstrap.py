@@ -5,7 +5,8 @@
 Writes (all git-ignored):
   .env                                  service passwords and keys for docker compose
   secrets/trino/password.db             Trino file authenticator (bcrypt hashes only)
-  secrets/trino_users.local.json        plaintext Trino passwords for local clients   (mode 0600)
+  secrets/trino_users.local.json        plaintext Trino passwords for local clients   (mode 0644: read by the
+                                        non-root trino-init / Superset / Airflow containers via bind mount)
   secrets/api_keys.json                 hashed API keys mounted into the API          (hashes only)
   secrets/api_keys.local.json           plaintext API keys for local use / e2e tests  (mode 0600)
 
@@ -47,7 +48,13 @@ def _private(path: Path, text: str) -> None:
 
 
 def init_secrets(root: Path, force: bool = False) -> list[Path]:
+    """Generate missing credentials. ``force`` rotates ALL of them: the Trino keystore is removed so it is
+    re-created with the new password, and the stack must be recreated with ``docker compose down -v`` because
+    PostgreSQL roles are only initialised on an empty data volume."""
     written: list[Path] = []
+    if force:
+        for stale in ("keystore.p12", "trino.pem"):
+            (root / "secrets" / "trino" / stale).unlink(missing_ok=True)
     env_path = root / ".env"
     env = {}
     if env_path.exists() and not force:

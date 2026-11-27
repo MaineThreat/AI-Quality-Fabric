@@ -31,7 +31,8 @@ x-trino-health: &trinohealth
   retries: 60
 
 services:
-  # 1. Generate the synthetic enterprise estate, train + gate models, write evidence (one-shot).
+  # 1. Generate the synthetic enterprise estate, train + gate models, write evidence (one-shot, idempotent:
+  #    an existing estate and its audit trail are never wiped on restart; `aiqf build` without --if-missing rebuilds).
   bootstrap:
     build: .
     image: aiqf:local
@@ -39,7 +40,7 @@ services:
     command:
       - sh
       - -c
-      - aiqf --data /work/data --models /work/artifacts/models --reports /work/reports --ledger /work/artifacts/governance.db build && chmod -R a+rwX /work/data /work/artifacts /work/reports
+      - aiqf --data /work/data --models /work/artifacts/models --reports /work/reports --ledger /work/artifacts/governance.db build --if-missing && chmod -R a+rwX /work/data /work/artifacts /work/reports
     volumes: [ "./:/work" ]
 
   # 2. Operational system of record.
@@ -126,10 +127,17 @@ services:
     image: aiqf:local
     ports: [ "127.0.0.1:8000:8000" ]
     environment:
+      # Same governance database, models and data as the pipeline and Airflow (one issue register, one audit
+      # chain); survives container re-creation.
+      AIQF_LEDGER: /work/artifacts/governance.db
+      AIQF_MODEL_DIR: /work/artifacts/models
       AIQF_REPORTS_DIR: /work/reports
+      AIQF_DATA_DIR: /work/data
       AIQF_API_KEYS_FILE: /run/secrets/api_keys.json
     volumes:
+      - ./artifacts:/work/artifacts
       - ./reports:/work/reports:ro
+      - ./data:/work/data:ro
       - ./secrets/api_keys.json:/run/secrets/api_keys.json:ro
     depends_on: { bootstrap: { condition: service_completed_successfully } }
 

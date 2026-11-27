@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime, timedelta
 
+import pandas as pd
 import pytest
 
 from aiqf import resolution as rs
@@ -203,3 +204,61 @@ def test_full_build_opens_issues_for_every_planted_problem(platform):
     assert rm["summary"]["recommendation_adoption"] == 0.8  # one owner overrode the recommendation
     assert (platform["reports"] / "executive_brief.md").exists()
     assert led.verify()["valid"]
+
+
+def test_escalation_tightens_deadlines_to_the_critical_sla(reg):
+    t0 = datetime(2026, 11, 1, tzinfo=UTC)
+    sup = reg.intake([rd("manufacturing", 2.2)], at=t0)[0]  # serious: 5 / 60 day SLA
+    assert sup["severity"] == "serious"
+    reg.decide(sup["issue_id"], "sqe", "risk_owner", ALL, "tightened", "tightened sampling agreed", at=t0)
+    at = t0 + timedelta(days=3)
+    esc = reg.decide(sup["issue_id"], "sqe", "risk_owner", ALL, "not_confirmed", "supplier evidence inconclusive", at=at)
+    critical = rs.config()["sla"]["critical"]
+    assert esc["severity"] == "critical" and esc["escalated"] == 1
+    assert esc["correct_due"] == (at + timedelta(days=critical["correct"])).date().isoformat() < sup["correct_due"]
+
+
+def test_concurrent_decisions_on_one_stage_are_serialised(tmp_path):
+    import threading
+
+    path = tmp_path / "g.db"
+    iid = rs.Registry(Ledger(path)).intake([rd("healthcare", 3.5)])[0]["issue_id"]
+    barrier, outcomes = threading.Barrier(2), []
+
+    def go(actor, option):
+        r = rs.Registry(Ledger(path))
+        barrier.wait()
+        try:
+            outcomes.append(r.decide(iid, actor, "risk_owner", ALL, option, "containment decision recorded")["stage_key"])
+        except GovernanceError as e:
+            outcomes.append(f"refused: {e}")
+
+    ts = [threading.Thread(target=go, args=("a", "full_containment")), threading.Thread(target=go, args=("b", "tightened"))]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    decisions = rs.Registry(Ledger(path)).issue(iid)["decisions"]
+    # either both succeed sequentially (second acts on the next stage and fails as an invalid option) or one is refused;
+    # in no case may two decisions be recorded for the same stage
+    assert [d["stage_key"] for d in decisions].count("contain") == 1, (outcomes, decisions)
+
+
+def test_master_data_gap_is_not_treated_as_orphaned_predictions():
+    q = pd.DataFrame([{"scenario": "finance", "dimension": "consistency", "check_name": "unit_in_master_data",
+                       "status": "fail", "failed_rows": 4, "rows_checked": 100}])
+    details = {"finance": {"orphan_predictions": pd.DataFrame({"entity_id": ["FI-PURGED-1"]})}}
+    [f] = rs.extract_findings(q, details)
+    assert f.evidence["kind"] == "master_data_gap" and f.evidence["sample_ids"] == []
+    det = rs.determine(f)
+    assert det.recommendations["reconcile"]["option"] == "master_data_gap"
+    assert not any("prediction" in w for w in det.rationale)
+
+
+def test_gate_failure_and_degradation_are_separate_issues(reg):
+    card = {"release_gate": {"passed": False}, "holdout_metrics": {"auc": 0.6}, "model_version": "m"}
+    perf = pd.DataFrame({"window_start": ["2026-10-01"], "auc": [0.6], "model_version": ["m"],
+                         "reason": ["confidently_below_gate"]})
+    findings = rs.extract_findings(pd.DataFrame(), {"healthcare": {"performance_alerts": perf}}, {"healthcare": card})
+    issues = reg.intake(findings)
+    assert len({i["fingerprint"] for i in issues}) == 2 and all(i["occurrences"] == 1 for i in issues)

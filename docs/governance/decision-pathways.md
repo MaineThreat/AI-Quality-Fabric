@@ -189,6 +189,7 @@ flowchart LR
   contain -- block --> reconcile
   reconcile -- purged_legitimately --> control
   reconcile -- lost_in_pipeline --> control
+  reconcile -- master_data_gap --> control
   control -- done --> signoff
   signoff -- close --> RESOLVED
   RESOLVED(["Resolved"])
@@ -197,7 +198,7 @@ flowchart LR
 | Stage | Phase | Owner | Days | Decision | Options → next |
 |---|---|---|---|---|---|
 | Block downstream use of affected records | Contain | Data Owner | 1 | Block downstream reporting on the affected records? | `block` → reconcile |
-| Reconcile against the system of record | Correct | Data Owner | 5 | What happened to the missing source records? | `purged_legitimately` → control<br>`lost_in_pipeline` → control |
+| Reconcile against the system of record | Correct | Data Owner | 5 | What happened to the missing source records? | `purged_legitimately` → control<br>`lost_in_pipeline` → control<br>`master_data_gap` → control |
 | Add pipeline control (FK / tombstone propagation) | Prevent recurrence | Data Platform | 10 | Is the preventive control deployed and tested? | `done` → signoff |
 | Closure sign-off | Assure & close | closure authority | 2 | Close the remediation? | `close` → resolved |
 

@@ -19,6 +19,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="generate data, train+gate models, run quality, write evidence + dashboard")
     b.add_argument("--rows", type=int, default=3000)
+    b.add_argument("--if-missing", action="store_true",
+                   help="do nothing if an estate already exists (never wipe an existing audit trail on restart)")
     sub.add_parser("generate", help="generate synthetic enterprise data only")
     sub.add_parser("gate", help="exit non-zero if any model card failed its release gate (CI)")
     q = sub.add_parser("quality", help="run quality checks against the configured backend (AIQF_BACKEND=trino|local)")
@@ -45,6 +47,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "build":
         from aiqf.pipeline import build_all
 
+        if a.if_missing and ledger_path.exists() and any(models.glob("*/model_card.json")):
+            print(f"estate already present ({ledger_path}); not rebuilding - the audit trail is preserved")
+            return 0
         print(json.dumps(build_all(data, models, reports, ledger_path, n=a.rows), indent=2, default=str))
         print(f"dashboard: {reports / 'executive_dashboard.html'}")
         return 0
@@ -105,6 +110,9 @@ def main(argv: list[str] | None = None) -> int:
 
         for p in init_secrets(ROOT, a.force):
             print(f"wrote {p.relative_to(ROOT)}")
+        if a.force:
+            print("rotated: recreate the stack with `docker compose down -v && docker compose up -d` "
+                  "(PostgreSQL roles and the Trino keystore are initialised from these values)", file=sys.stderr)
         return 0
     if a.cmd == "keys":
         from aiqf.scenarios import policies

@@ -55,3 +55,18 @@ def test_expired_and_invalid_entries(tmp_path):
     path.write_text("[]")
     with pytest.raises(ConfigurationError, match="no API keys"):
         KeyStore.from_file(path, ROLES)
+
+
+@pytest.mark.parametrize("content, message", [
+    ('{"key_id": "x"}', "JSON list"),
+    ("not json", "not valid JSON"),
+    (json.dumps([{"key_id": "x", "sha256": "a" * 64, "role": "analyst"}]), "actor"),
+    (json.dumps([{"key_id": "x", "sha256": "a" * 64, "actor": "a", "role": "analyst"},
+                 {"key_id": "y", "sha256": "a" * 64, "actor": "b", "role": "auditor"}]), "duplicates"),
+    (json.dumps([{"key_id": "x", "sha256": "a" * 64, "actor": "a", "role": "analyst", "expires": "soon"}]), "expiry"),
+])
+def test_malformed_key_files_fail_with_a_clear_error(tmp_path, content, message):
+    path = tmp_path / "keys.json"
+    path.write_text(content)
+    with pytest.raises(ConfigurationError, match=message):
+        KeyStore.from_file(path, ROLES)

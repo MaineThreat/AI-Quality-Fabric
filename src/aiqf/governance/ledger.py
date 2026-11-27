@@ -13,6 +13,8 @@ import json
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -68,19 +70,60 @@ def _hash(prev: str, body: dict) -> str:
 
 
 class Ledger:
+    """Writers are serialised across threads (a lock) AND processes (SQLite ``BEGIN IMMEDIATE``), so the API,
+    the pipeline and Airflow can share one database without forking the hash chain."""
+
     def __init__(self, path: str | Path = ":memory:"):
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
-        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self._lock = threading.RLock()
+        self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=30)
         self.db.row_factory = sqlite3.Row
+        if self.path != ":memory:":
+            self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        self._depth = 0
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One atomic unit of work holding the database write lock (re-entrant within a thread)."""
+        with self._lock:
+            outer = self._depth == 0
+            if outer:
+                self.db.execute("BEGIN IMMEDIATE")
+            self._depth += 1
+            try:
+                yield self.db
+            except BaseException:
+                self._depth -= 1
+                if outer:
+                    self.db.execute("ROLLBACK")
+                raise
+            self._depth -= 1
+            if outer:
+                self.db.execute("COMMIT")
+
+    def snapshot(self, target: str | Path) -> Path:
+        """Consistent copy of the whole database (including WAL contents) via SQLite's backup API."""
+        target = Path(target)
+        dst = sqlite3.connect(target)
+        with self._lock:
+            self.db.backup(dst)
+        dst.close()
+        return target
+
+    def close(self) -> None:
+        """Fold the WAL into the main file so the database is a single self-contained artifact."""
+        with self._lock:
+            if self.path != ":memory:":
+                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.db.close()
 
     # ---------------------------------------------------------------- audit
     def record(self, actor: str, role: str, action: str, scenario: str | None = None,
                subject_id: str | None = None, payload: dict | None = None) -> dict:
-        with self._lock:
+        with self.transaction():
             row = self.db.execute("SELECT event_hash FROM audit_events ORDER BY seq DESC LIMIT 1").fetchone()
             prev = row["event_hash"] if row else GENESIS
             body = {"event_id": str(uuid.uuid4()), "event_time": _now(), "actor": actor, "role": role,
@@ -91,7 +134,6 @@ class Ledger:
                 " payload, prev_hash, event_hash) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (body["event_id"], body["event_time"], actor, role, action, scenario, subject_id,
                  json.dumps(body["payload"], sort_keys=True, default=str), prev, h))
-            self.db.commit()
             return body | {"prev_hash": prev, "event_hash": h}
 
     def verify(self) -> dict:
@@ -111,36 +153,40 @@ class Ledger:
 
     # ---------------------------------------------------------------- approvals
     def request_approval(self, scenario: str, entity_id: str, model_version: str, score: float,
-                         requested_by: str) -> str:
+                         requested_by: str, role: str = "service") -> str:
         rid = f"apr-{uuid.uuid4().hex[:12]}"
-        with self._lock:
+        with self.transaction():
             self.db.execute(
                 "INSERT INTO approvals (request_id, scenario, entity_id, model_version, score, requested_by,"
                 " requested_at) VALUES (?,?,?,?,?,?,?)",
                 (rid, scenario, entity_id, model_version, score, requested_by, _now()))
-            self.db.commit()
-        self.record(requested_by, "system", "approval.requested", scenario, rid,
-                    {"entity_id": entity_id, "score": score, "model_version": model_version})
+            self.record(requested_by, role, "approval.requested", scenario, rid,
+                        {"entity_id": entity_id, "score": score, "model_version": model_version})
         return rid
 
-    def decide(self, request_id: str, reviewer: str, decision: str, rationale: str) -> dict:
+    def decide(self, request_id: str, reviewer: str, decision: str, rationale: str, role: str = "reviewer") -> dict:
         if decision not in ("approved", "rejected"):
             raise GovernanceError("decision must be 'approved' or 'rejected'")
         if len(rationale.strip()) < 10:
             raise GovernanceError("a rationale of at least 10 characters is required for the audit record")
-        row = self.db.execute("SELECT * FROM approvals WHERE request_id = ?", (request_id,)).fetchone()
-        if row is None:
-            raise KeyError(request_id)
-        if row["status"] != "pending":
-            raise GovernanceError(f"request already {row['status']}")
-        if row["requested_by"] == reviewer:
-            raise GovernanceError("segregation of duties: the requester cannot approve their own request")
-        with self._lock:
-            self.db.execute("UPDATE approvals SET status=?, reviewer=?, rationale=?, decided_at=? WHERE request_id=?",
-                            (decision, reviewer, rationale, _now(), request_id))
-            self.db.commit()
-        self.record(reviewer, "reviewer", f"approval.{decision}", row["scenario"], request_id,
-                    {"entity_id": row["entity_id"], "rationale": rationale})
+        # Read, check and write in one locked transaction; the conditional UPDATE makes a concurrent second
+        # decision on the same request impossible even if two callers passed the checks at the same time.
+        with self.transaction():
+            row = self.db.execute("SELECT * FROM approvals WHERE request_id = ?", (request_id,)).fetchone()
+            if row is None:
+                raise KeyError(request_id)
+            if row["status"] != "pending":
+                raise GovernanceError(f"request already {row['status']}")
+            if row["requested_by"] == reviewer:
+                raise GovernanceError("segregation of duties: the requester cannot approve their own request")
+            cur = self.db.execute(
+                "UPDATE approvals SET status=?, reviewer=?, rationale=?, decided_at=? "
+                "WHERE request_id=? AND status='pending'",
+                (decision, reviewer, rationale, _now(), request_id))
+            if cur.rowcount != 1:
+                raise GovernanceError("request was decided concurrently")
+            self.record(reviewer, role, f"approval.{decision}", row["scenario"], request_id,
+                        {"entity_id": row["entity_id"], "rationale": rationale})
         return self.approval(request_id)
 
     def approval(self, request_id: str) -> dict:

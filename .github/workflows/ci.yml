@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash   # = bash -eo pipefail: a failing command piped into tee must fail the step
+
 jobs:
   test:
     name: Lint + unit/API/data-quality tests
@@ -67,7 +71,10 @@ jobs:
           docker run -d --name api -p 127.0.0.1:8000:8000 \
             -e AIQF_API_KEYS_FILE=/run/secrets/api_keys.json \
             -v "$PWD/secrets/api_keys.json:/run/secrets/api_keys.json:ro" aiqf:local
-      - run: for i in $(seq 1 30); do curl -sf localhost:8000/ready && break; sleep 2; done
+      - name: Wait for the API to be ready (fails the job if it never is)
+        run: |
+          for i in $(seq 1 30); do curl -sf localhost:8000/ready && exit 0; sleep 2; done
+          docker logs api; exit 1
       - name: Demo keys are rejected in production mode
         run: |
           code=$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/v1/issues -H 'X-API-Key: demo-analyst')

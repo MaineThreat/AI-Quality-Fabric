@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Literal
 
 import pandas as pd
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, create_model
@@ -62,6 +62,7 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
                reports_dir: Path | None = None) -> FastAPI:
     model_dir = Path(model_dir or os.getenv("AIQF_MODEL_DIR", ROOT / "artifacts" / "models"))
     reports_dir = Path(reports_dir or os.getenv("AIQF_REPORTS_DIR", ROOT / "reports"))
+    data_dir = Path(os.getenv("AIQF_DATA_DIR", reports_dir.parent / "data"))
     # Shared with the pipeline so the API serves the same approval queue and issue register.
     ledger_path = ledger_path or os.getenv("AIQF_LEDGER", str(ROOT / "artifacts" / "governance.db"))
     access = policies()["access"]
@@ -95,13 +96,17 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
 
     @app.exception_handler(RequestValidationError)
     async def contract_violation(request: Request, exc: RequestValidationError):
+        # FastAPI validates the body before resolving dependencies, so authenticate here first: an unauthenticated
+        # caller gets 401 and must never be able to write to the audit ledger.
+        who = keystore.resolve(request.headers.get("x-api-key", ""))
+        if who is None:
+            metrics["auth_failures"] += 1
+            return JSONResponse(status_code=401, content={"detail": "missing, invalid or expired X-API-Key"})
         scenario = request.url.path.split("/")[2] if request.url.path.startswith("/v1/") else None
         metrics["input_rejected"] += 1
         errors = [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()][:20]
-        who = keystore.resolve(request.headers.get("x-api-key", ""))
-        request.app.state.ledger.record(who.actor if who else "unauthenticated", who.role if who else "none",
-                                        "input.rejected", scenario if scenario in SCENARIOS else None,
-                                        None, {"errors": errors})
+        request.app.state.ledger.record(who.actor, who.role, "input.rejected",
+                                        scenario if scenario in SCENARIOS else None, None, {"errors": errors})
         return JSONResponse(status_code=422, content={"detail": errors, "control": "input_contract"})
 
     @app.middleware("http")
@@ -125,7 +130,7 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         return {"status": "ready", "models": loaded}
 
     @app.get("/metrics", response_class=PlainTextResponse)
-    def prom():
+    def prom(_: Principal = Depends(require("audit"))):  # operational counters are not public
         return "".join(f"aiqf_{k} {v:.3f}\n" if isinstance(v, float) else f"aiqf_{k} {v}\n"
                        for k, v in sorted(metrics.items()))
 
@@ -162,7 +167,7 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
                     decision, rid = "auto_clear", None
                 elif card["risk_tier"] == "high":
                     decision = "pending_human_review"
-                    rid = led.request_approval(sc.key, row["entity_id"], card["model_version"], s, p.actor)
+                    rid = led.request_approval(sc.key, row["entity_id"], card["model_version"], s, p.actor, p.role)
                 else:
                     decision, rid = "flag_for_inspection", None
                 led.record(p.actor, p.role, "prediction.made", sc.key, row["entity_id"],
@@ -193,7 +198,7 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     @app.post("/v1/approvals/{request_id}/decision", tags=["governance"])
     def decide(request_id: str, body: Decision, request: Request, p: Principal = Depends(require("approve"))):
         try:
-            return request.app.state.ledger.decide(request_id, p.actor, body.decision, body.rationale)
+            return request.app.state.ledger.decide(request_id, p.actor, body.decision, body.rationale, role=p.role)
         except KeyError:
             raise HTTPException(404, "unknown approval request") from None
         except GovernanceError as e:
@@ -250,7 +255,7 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         return request.app.state.ledger.verify()
 
     @app.get("/v1/audit/events", tags=["audit"])
-    def events(request: Request, scenario: str | None = None, limit: int = 100,
+    def events(request: Request, scenario: str | None = None, limit: int = Query(100, ge=1, le=1000),
                _: Principal = Depends(require("audit"))):
         return json.loads(request.app.state.ledger.events(scenario, min(limit, 1000)).to_json(orient="records"))
 
@@ -258,7 +263,7 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     def evidence(scenario: str, request: Request, _: Principal = Depends(require("audit"))):
         if scenario not in SCENARIOS:
             raise HTTPException(404, "unknown scenario")
-        q = reports_dir.parent / "data" / "lake" / "quality_results"
+        q = data_dir / "lake" / "quality_results"
         quality = pd.read_parquet(q) if q.exists() else None
         return build_evidence_pack(scenario, request.app.state.ledger, model_dir, quality)
 

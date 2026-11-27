@@ -21,7 +21,8 @@ from aiqf.scenarios import SCENARIOS
 
 
 def outcome_sql(key: str, since: str) -> str:
-    """FEDERATED business outcome: model decisions (lake) joined to ground truth (pg)."""
+    """FEDERATED business outcome: model decisions (lake) joined to ground truth (pg), production window only
+    (strictly after the last holdout day, matching ml.score_and_monitor)."""
     sc = SCENARIOS[key]
     return f"""
 SELECT '{key}' AS scenario,
@@ -33,7 +34,7 @@ SELECT '{key}' AS scenario,
 FROM lake.quality.model_predictions p
 JOIN (SELECT DISTINCT {sc.id_col}, {sc.target}, {sc.date_col} FROM pg.ops.{sc.table}) r
   ON p.entity_id = r.{sc.id_col}
-WHERE p.scenario = '{key}' AND r.{sc.date_col} >= DATE '{since}'"""
+WHERE p.scenario = '{key}' AND r.{sc.date_col} > DATE '{since}'"""
 
 
 DQ_SUMMARY_SQL = """

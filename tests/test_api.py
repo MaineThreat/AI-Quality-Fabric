@@ -95,19 +95,19 @@ def test_evidence_and_model_card(client):
     assert card["risk_tier"] == "high"
     ev = client.get("/v1/evidence/finance", headers=H["k-audit"]).json()
     assert ev["scenario"]["source_table"] == "pg.ops.fin_transactions"
-    assert "aiqf_http_200" in client.get("/metrics").text
+    assert client.get("/metrics").status_code == 401, "operational counters are not public"
+    assert "aiqf_http_200" in client.get("/metrics", headers=H["k-audit"]).text
 
 
 # ------------------------------------------------------------------ resolution pathways
 @pytest.fixture
 def rclient(platform, tmp_path, monkeypatch):
-    import shutil
-
     keys = KEYS | {"k-owner": ["sqe.novak", "risk_owner"], "k-owner2": ["dq.lead", "risk_owner"],
                    "k-exec": ["cro.adams", "executive"]}
     monkeypatch.setenv("AIQF_API_KEYS_FILE", str(write_keyfile(tmp_path / "keys.json", keys)))
-    db = tmp_path / "gov.db"
-    shutil.copy(platform["ledger"], db)
+    from aiqf.governance.ledger import Ledger
+
+    db = Ledger(platform["ledger"]).snapshot(tmp_path / "gov.db")
     with TestClient(create_app(platform["models"], str(db), platform["reports"])) as c:
         yield c
 
@@ -136,3 +136,30 @@ def test_issue_decisions_enforce_authority_through_the_api(rclient):
                         headers=h("k-exec")).status_code == 409
     done = rclient.post(f"/v1/issues/{iid}/decisions", json=close, headers=h("k-exec"))
     assert done.status_code == 200 and done.json()["status"] == "resolved"
+
+
+
+def test_unauthenticated_malformed_request_cannot_write_to_the_audit_ledger(client):
+    """Assurance finding: body validation ran before authentication and logged an audit event for anyone."""
+    before = len(client.get("/v1/audit/events", headers=H["k-audit"]).json())
+    r = client.post("/v1/healthcare/predict", content=b"{bad", headers={"Content-Type": "application/json"})
+    assert r.status_code == 401
+    r = client.post("/v1/healthcare/predict", json={"records": [HC_LOW | {"age": 999}]},
+                    headers={"X-API-Key": "not-a-key"})
+    assert r.status_code == 401
+    assert len(client.get("/v1/audit/events", headers=H["k-audit"]).json()) == before
+
+
+def test_audit_listing_limit_is_bounded(client):
+    assert client.get("/v1/audit/events?limit=-1", headers=H["k-audit"]).status_code == 422
+    assert client.get("/v1/audit/events?limit=5000", headers=H["k-audit"]).status_code == 422
+    assert client.get("/v1/audit/events?limit=1", headers=H["k-audit"]).status_code == 200
+
+
+def test_approval_events_carry_the_callers_real_role(client):
+    r = client.post("/v1/healthcare/predict", json={"records": [HC_HIGH]}, headers=H["k-analyst"]).json()
+    rid = r["results"][0]["approval_request_id"]
+    client.post(f"/v1/approvals/{rid}/decision", headers=H["k-rev"],
+                json={"decision": "approved", "rationale": "Reviewed and confirmed by clinician."})
+    ev = {e["action"]: e["role"] for e in client.get("/v1/audit/events", headers=H["k-audit"]).json()}
+    assert ev["approval.requested"] == "analyst" and ev["approval.approved"] == "reviewer"

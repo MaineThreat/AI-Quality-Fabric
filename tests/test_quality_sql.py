@@ -115,3 +115,16 @@ def test_one_confident_dip_below_baseline_is_not_enough(tmp_path):
     assert len(one.query(quality.performance_degradation_sql(sc, 0.60))) == 0
     two = _evals(tmp_path / "b", [_w(0, 0.80), _w(1, 0.66, se=0.03), _w(2, 0.67, se=0.03)])
     assert two.query(quality.performance_degradation_sql(sc, 0.60)).reason.tolist() == ["persistently_below_baseline"]
+
+
+def test_empty_source_table_is_reported_not_a_crash(tmp_path):
+    pg = tmp_path / "pg"
+    pg.mkdir()
+    cols = SC.columns
+    pd.DataFrame([_row(0, 0)])[cols].iloc[0:0].to_csv(pg / f"{SC.table}.csv", index=False)
+    pd.DataFrame({"unit_id": ["SUP-001"], "scenario": "manufacturing", "unit_name": ["A"], "region": "n",
+                  "accountable_owner": "o"}).to_csv(pg / "org_units.csv", index=False)
+    b = LocalBackend(tmp_path)
+    results, _ = quality.run_checks(b, "t", scenarios=["manufacturing"], include_predictions=False)
+    frame = quality.results_frame(results)
+    assert frame[frame.check_name == "source_table_not_empty"].status.tolist() == ["fail"]

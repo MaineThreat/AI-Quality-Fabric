@@ -86,15 +86,27 @@ class KeyStore:
 
     @classmethod
     def from_file(cls, path: Path, roles: set[str]) -> KeyStore:
-        raw = json.loads(path.read_text() or "[]")
+        try:
+            raw = json.loads(path.read_text() or "[]")
+        except json.JSONDecodeError as exc:
+            raise ConfigurationError(f"{path} is not valid JSON: {exc}") from exc
+        if not isinstance(raw, list):
+            raise ConfigurationError(f"{path} must contain a JSON list of key entries")
         entries: dict[str, KeyEntry] = {}
         for e in raw:
+            if not isinstance(e, dict) or not all(isinstance(e.get(f), str) and e.get(f) for f in ("key_id", "actor")):
+                raise ConfigurationError(f"key entry {e!r:.80} must have non-empty 'key_id' and 'actor'")
             if e.get("role") not in roles:
                 raise ConfigurationError(f"key '{e.get('key_id')}' has unknown role '{e.get('role')}'")
             h = str(e.get("sha256", ""))
             if len(h) != 64 or any(c not in "0123456789abcdef" for c in h):
                 raise ConfigurationError(f"key '{e.get('key_id')}' has an invalid sha256 digest")
-            exp = date.fromisoformat(e["expires"]) if e.get("expires") else None
+            if h in entries:
+                raise ConfigurationError(f"key '{e['key_id']}' duplicates the hash of '{entries[h].key_id}'")
+            try:
+                exp = date.fromisoformat(e["expires"]) if e.get("expires") else None
+            except ValueError as exc:
+                raise ConfigurationError(f"key '{e['key_id']}' has an invalid expiry date") from exc
             entries[h] = KeyEntry(e["key_id"], e["actor"], e["role"], exp)
         if not entries:
             raise ConfigurationError(f"{path} contains no API keys")

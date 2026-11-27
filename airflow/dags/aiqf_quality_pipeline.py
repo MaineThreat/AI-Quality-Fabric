@@ -26,7 +26,8 @@ def aiqf_quality_pipeline():
         results, _ = run_checks(TrinoBackend(source="airflow-dq"), f"dq-{datetime.utcnow():%Y%m%dT%H%M}")
         df = results_frame(results)
         failed = df[df.status == "fail"]
-        return {"checks": len(df), "failed": len(failed), "failures": failed.check_name.tolist()}
+        return {"checks": len(df), "failed": len(failed),
+                "failures": failed[["dimension", "check_name"]].to_dict("records")}
 
     @task
     def model_gate() -> None:
@@ -37,8 +38,9 @@ def aiqf_quality_pipeline():
 
     @task(retries=0)  # deterministic control: retrying cannot change the outcome
     def blocking_controls(dq: dict) -> None:
-        # Referential consistency failures block downstream reporting; anomalies only alert.
-        blocking = [c for c in dq["failures"] if "entity_exists" in c or c.startswith("unique_")]
+        # Integrity failures (every referential-consistency check, and uniqueness beyond tolerance) block
+        # downstream reporting; anomalies, drift and recurring-defect signals only alert.
+        blocking = [f["check_name"] for f in dq["failures"] if f["dimension"] in ("consistency", "uniqueness")]
         if blocking:
             raise RuntimeError(f"blocking data controls failed: {blocking}")
 

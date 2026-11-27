@@ -44,9 +44,11 @@ def profile_sql(sc: Scenario) -> str:
     measures = ["COUNT(*) AS total_rows", f"COUNT(*) - COUNT(DISTINCT {sc.id_col}) AS dup_{sc.id_col}"]
     for f in sc.features:
         measures.append(f"COUNT(*) - COUNT({f.name}) AS null_{f.name}")
-        measures.append(f"SUM(CASE WHEN {f.name} < {f.lo} OR {f.name} > {f.hi} THEN 1 ELSE 0 END) AS invalid_{f.name}")
+        measures.append(f"COALESCE(SUM(CASE WHEN {f.name} < {f.lo} OR {f.name} > {f.hi} THEN 1 ELSE 0 END), 0) "
+                        f"AS invalid_{f.name}")
     allowed = ", ".join(f"'{c}'" for c in sc.categories)
-    measures.append(f"SUM(CASE WHEN {sc.category} NOT IN ({allowed}) THEN 1 ELSE 0 END) AS invalid_{sc.category}")
+    measures.append(f"COALESCE(SUM(CASE WHEN {sc.category} NOT IN ({allowed}) THEN 1 ELSE 0 END), 0) "
+                    f"AS invalid_{sc.category}")
     return f"SELECT {', '.join(measures)} FROM {t}"
 
 
@@ -54,7 +56,7 @@ def orphan_units_sql(sc: Scenario) -> str:
     """Referential consistency: every record must belong to a governed master-data unit."""
     return f"""
 SELECT COUNT(*) AS total_rows,
-       SUM(CASE WHEN o.unit_id IS NULL THEN 1 ELSE 0 END) AS orphan_rows
+       COALESCE(SUM(CASE WHEN o.unit_id IS NULL THEN 1 ELSE 0 END), 0) AS orphan_rows
 FROM pg.ops.{sc.table} r
 LEFT JOIN pg.ops.org_units o ON r.{sc.unit_col} = o.unit_id AND o.scenario = '{sc.key}'"""
 
@@ -63,7 +65,7 @@ def orphan_predictions_sql(sc: Scenario) -> str:
     """FEDERATED: predictions in object storage (lake) anti-joined to records in PostgreSQL (pg)."""
     return f"""
 SELECT COUNT(*) AS total_rows,
-       SUM(CASE WHEN r.{sc.id_col} IS NULL THEN 1 ELSE 0 END) AS orphan_rows
+       COALESCE(SUM(CASE WHEN r.{sc.id_col} IS NULL THEN 1 ELSE 0 END), 0) AS orphan_rows
 FROM lake.quality.model_predictions p
 LEFT JOIN (SELECT DISTINCT {sc.id_col} FROM pg.ops.{sc.table}) r ON p.entity_id = r.{sc.id_col}
 WHERE p.scenario = '{sc.key}'"""
@@ -183,10 +185,12 @@ ORDER BY attribute, group_value"""
 
 
 TEST_HEALTH_SQL = """
-WITH recent AS (
-  SELECT run_id, suite, test_name, status,
-         DENSE_RANK() OVER (ORDER BY run_id DESC) AS run_rank
-  FROM lake.quality.test_results
+WITH runs AS (
+  SELECT run_id, MAX(executed_at) AS run_time FROM lake.quality.test_results GROUP BY run_id
+), recent AS (
+  SELECT t.run_id, t.suite, t.test_name, t.status,
+         DENSE_RANK() OVER (ORDER BY r.run_time DESC, r.run_id DESC) AS run_rank  -- by time, not by run_id text
+  FROM lake.quality.test_results t JOIN runs r ON r.run_id = t.run_id
 )
 SELECT suite, test_name,
        COUNT(*) AS executions,
@@ -197,6 +201,11 @@ WHERE run_rank <= 30
 GROUP BY suite, test_name
 HAVING SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) > 0
 ORDER BY failure_rate DESC"""
+
+
+def _count(v) -> int:
+    """SQL counts can arrive as None / NaN / pd.NA (e.g. aggregates over an empty table): treat as 0."""
+    return 0 if v is None or pd.isna(v) else int(v)
 
 
 # --------------------------------------------------------------------------- runner
@@ -210,6 +219,7 @@ def run_checks(backend: Backend, run_id: str, scenarios: list[str] | None = None
     details: dict[str, dict[str, pd.DataFrame]] = {}
 
     def add(sc, dim, name, checked, failed, thr, detail=""):
+        checked, failed = _count(checked), _count(failed)
         rate = failed / checked if checked else 0.0
         results.append(CheckResult(run_id, sc.key, dim, name, int(checked), int(failed), thr,
                                    "pass" if rate <= thr else "fail", detail, now))
@@ -217,16 +227,18 @@ def run_checks(backend: Backend, run_id: str, scenarios: list[str] | None = None
     for key in scenarios or list(SCENARIOS):
         sc = SCENARIOS[key]
         prof = backend.query(profile_sql(sc)).iloc[0]
-        total = int(prof["total_rows"])
+        total = _count(prof["total_rows"])
+        if total == 0:  # an empty source is itself a finding, reported - not a crash
+            add(sc, "completeness", "source_table_not_empty", 1, 1, 0.0, f"pg.ops.{sc.table} has no rows")
         add(sc, "uniqueness", f"unique_{sc.id_col}", total, prof[f"dup_{sc.id_col}"], dq["max_duplicate_rate"])
         for f in sc.features:
             add(sc, "completeness", f"not_null_{f.name}", total, prof[f"null_{f.name}"], dq["max_null_rate"])
-            add(sc, "validity", f"range_{f.name}[{f.lo},{f.hi}]", total, prof[f"invalid_{f.name}"] or 0,
+            add(sc, "validity", f"range_{f.name}[{f.lo},{f.hi}]", total, prof[f"invalid_{f.name}"],
                 dq["max_invalid_rate"])
-        add(sc, "validity", f"domain_{sc.category}", total, prof[f"invalid_{sc.category}"] or 0, dq["max_invalid_rate"])
+        add(sc, "validity", f"domain_{sc.category}", total, prof[f"invalid_{sc.category}"], dq["max_invalid_rate"])
 
         o = backend.query(orphan_units_sql(sc)).iloc[0]
-        add(sc, "consistency", "unit_in_master_data", o["total_rows"], o["orphan_rows"] or 0, dq["max_orphan_rate"])
+        add(sc, "consistency", "unit_in_master_data", o["total_rows"], o["orphan_rows"], dq["max_orphan_rate"])
 
         d: dict[str, pd.DataFrame] = {}
         d["volume_anomalies"] = backend.query(volume_anomaly_sql(sc, dq["anomaly_z"]))
@@ -240,8 +252,8 @@ def run_checks(backend: Backend, run_id: str, scenarios: list[str] | None = None
         if include_predictions:
             p = backend.query(orphan_predictions_sql(sc)).iloc[0]
             add(sc, "consistency", "prediction_entity_exists [federated pg x lake]", p["total_rows"],
-                p["orphan_rows"] or 0, dq["max_orphan_rate"])
-            d["orphan_predictions"] = backend.query(orphan_sample_sql(sc)) if (p["orphan_rows"] or 0) else pd.DataFrame()
+                p["orphan_rows"], dq["max_orphan_rate"])
+            d["orphan_predictions"] = backend.query(orphan_sample_sql(sc)) if _count(p["orphan_rows"]) else pd.DataFrame()
             d["performance_alerts"] = backend.query(performance_degradation_sql(sc, gate["min_auc"]))
             latest = backend.query(f"SELECT MAX(window_start) AS w FROM lake.quality.model_evaluations "
                                    f"WHERE scenario = '{sc.key}'")

@@ -32,6 +32,20 @@ class Backend(Protocol):
     def query(self, sql: str) -> pd.DataFrame: ...
 
 
+def _pg_types() -> dict[str, dict[str, str]]:
+    """Column types of the operational tables, matching infra/postgres/02_tables.sql, so the local stand-in does
+    not depend on CSV type inference (which turns every column of an empty file into VARCHAR)."""
+    out = {}
+    for sc in SCENARIOS.values():
+        cols = {sc.id_col: "VARCHAR", sc.unit_col: "VARCHAR", sc.date_col: "DATE", sc.category: "VARCHAR",
+                sc.target: "INTEGER"}
+        cols |= {f.name: "DOUBLE" for f in sc.features}
+        out[sc.table] = cols
+        if sc.eval_attributes:
+            out[sc.attributes_table] = {sc.id_col: "VARCHAR"} | {a: "VARCHAR" for a in sc.eval_attributes}
+    return out
+
+
 class LocalBackend:
     """DuckDB stand-in for Trino: catalogs ``pg`` and ``lake`` are attached databases."""
 
@@ -48,9 +62,12 @@ class LocalBackend:
 
     def refresh(self) -> None:
         pg = self.data_dir / "pg"
+        types = _pg_types()
         for csv in sorted(pg.glob("*.csv")):
+            t = types.get(csv.stem)
+            opts = (", types={" + ", ".join(f"'{c}': '{v}'" for c, v in t.items()) + "}") if t else ""
             self.con.execute(
-                f"CREATE OR REPLACE TABLE pg.ops.{csv.stem} AS SELECT * FROM read_csv_auto('{csv.as_posix()}')"
+                f"CREATE OR REPLACE TABLE pg.ops.{csv.stem} AS SELECT * FROM read_csv_auto('{csv.as_posix()}'{opts})"
             )
         for table in LAKE_TABLES:
             files = sorted((self.data_dir / "lake" / table).glob("*.parquet"))

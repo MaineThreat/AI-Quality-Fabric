@@ -362,6 +362,7 @@ decision = "What happened to the missing source records?"
 options = [
   { id = "purged_legitimately", label = "Purged under retention policy - void the predictions",   next = "control" },
   { id = "lost_in_pipeline",    label = "Lost in the pipeline - restore and re-score",            next = "control" },
+  { id = "master_data_gap",     label = "Units missing from master data - register or correct them, then re-validate", next = "control" },
 ]
 
 [[pathways.data_integrity_remediation.stages]]

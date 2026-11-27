@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash   # = bash -eo pipefail: a failing command piped into tee must fail the step
+
 jobs:
   federated:
     name: Trino on ${{ matrix.objectstore }} (TLS, auth, federation, Parquet I/O)

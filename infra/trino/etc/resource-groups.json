@@ -17,9 +17,9 @@
   ],
   "selectors": [
     { "user": "platform_admin", "group": "admin" },
+    { "user": "ml_service", "group": "global.ml" },
     { "source": "(airflow|aiqf).*", "group": "global.pipelines" },
     { "source": "(superset|dashboard).*", "group": "global.dashboards" },
-    { "user": "ml_service", "group": "global.ml" },
     { "group": "global.adhoc" }
   ]
 }

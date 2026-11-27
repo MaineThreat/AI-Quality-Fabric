@@ -21,3 +21,13 @@ def test_cli_gate_passes_on_released_models(platform, capsys):
 
 def test_cli_gate_fails_closed_without_models(tmp_path):
     assert cli.main(["--models", str(tmp_path), "gate"]) == 2
+
+
+def test_build_if_missing_never_wipes_an_existing_audit_trail(platform, capsys):
+    from aiqf.governance.ledger import Ledger
+
+    before = Ledger(platform["ledger"]).verify()
+    rc = cli.main(["--data", str(platform["data"]), "--models", str(platform["models"]), "--reports",
+                   str(platform["reports"]), "--ledger", str(platform["ledger"]), "build", "--if-missing"])
+    assert rc == 0 and "not rebuilding" in capsys.readouterr().out
+    assert Ledger(platform["ledger"]).verify() == before

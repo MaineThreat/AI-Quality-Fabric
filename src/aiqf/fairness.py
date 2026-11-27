@@ -86,11 +86,17 @@ def evaluate(df: pd.DataFrame, sc: Scenario, scores: np.ndarray, threshold: floa
     # Pass 1: plan the comparisons (needed for the multiple-comparison correction).
     plan, rows = [], []
     for attr in sc.eval_attributes:
-        groups = df[attr].astype(str).to_numpy()
-        ref = pd.Series(groups).value_counts().idxmax()
+        present = df[attr].notna().to_numpy()
+        if not present.all():  # records without an attribute row are excluded - never a pseudo-group "nan"
+            rows.append({"scenario": sc.key, "eval_window": window, "attribute": attr, "group_value": "(missing)",
+                         "reference_group": "", "n": int((~present).sum()), "events": int(y[~present].sum()),
+                         "selection_rate": np.nan, "tpr": np.nan, "fpr": np.nan, "status": "excluded_missing",
+                         "reasons": ["attribute missing: excluded from the comparison"]})
+        groups = np.where(present, df[attr].astype(str).to_numpy(), "")
+        ref = pd.Series(groups[present]).value_counts().idxmax()
         rmask = groups == ref
         r = _stats(y[rmask], flag[rmask])
-        for g in sorted(set(groups)):
+        for g in sorted(set(groups[present])):
             m = groups == g
             s = _stats(y[m], flag[m])
             row = {"scenario": sc.key, "eval_window": window, "attribute": attr, "group_value": g,

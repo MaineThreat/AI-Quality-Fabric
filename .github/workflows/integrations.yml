@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash   # = bash -eo pipefail: a failing command piped into tee must fail the step
+
 env:
   TRINO_CA_FILE: secrets/trino/trino.pem
   TRINO_CREDENTIALS_FILE: secrets/trino_users.local.json
@@ -63,8 +67,12 @@ jobs:
       - name: Run the DAG end to end and check every task outcome
         run: |
           mkdir -p evidence
+          # The DAG contains a control that fails BY DESIGN on the synthetic estate, so the run's own exit status is
+          # not the verdict; the strict checker below asserts every task's expected outcome.
           docker compose --profile orchestration run --rm --no-deps airflow bash -c \
-            "airflow db migrate >/dev/null && airflow dags test aiqf_quality_pipeline 2026-11-27" 2>&1 | tee evidence/airflow-dag-test.log
+            "airflow db migrate >/dev/null && airflow dags test aiqf_quality_pipeline 2026-11-27" \
+            > evidence/airflow-dag-test.log 2>&1 || echo "dags test exit status: $?"
+          tail -40 evidence/airflow-dag-test.log
           python scripts/check_airflow_log.py evidence/airflow-dag-test.log | tee evidence/airflow-task-states.json
       - if: failure()
         run: docker compose logs --tail 100 trino

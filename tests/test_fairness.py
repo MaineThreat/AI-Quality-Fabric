@@ -69,3 +69,12 @@ def test_attributes_are_never_model_inputs(platform):
         names = " ".join(card["explainability"]["top_coefficients"])
         for attr in sc.eval_attributes:
             assert attr not in sc.columns and attr not in names
+
+
+def test_missing_attributes_are_excluded_not_a_pseudo_group():
+    df, score = _frame()
+    df.loc[df.index[:40], "age_band"] = None
+    out = fairness.evaluate(df, SC, score, 0.6, "t")
+    assert "nan" not in set(out.group_value)
+    missing = out[out.status == "excluded_missing"]
+    assert missing[["attribute", "n"]].values.tolist() == [["age_band", 40]]

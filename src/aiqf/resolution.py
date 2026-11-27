@@ -13,7 +13,6 @@ and the scheduling logic that turns open issues into a dated roadmap.
 from __future__ import annotations
 
 import json
-import threading
 import tomllib
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -129,7 +128,9 @@ def extract_findings(quality: pd.DataFrame, details: dict, cards: dict | None = 
         fair = d.get("fairness", pd.DataFrame())
         if len(fair):
             for attr, grp in fair[fair.status == "fail"].groupby("attribute"):
-                worst = grp.iloc[0]
+                # headline the group with the largest disparity, not merely the first failing row
+                severity_of = grp.fpr_gap.abs().fillna(0) + (grp.selection_ratio.fillna(1) - 1).abs()
+                worst = grp.loc[severity_of.idxmax()]
                 out.append(
                     Finding(
                         key,
@@ -162,15 +163,24 @@ def extract_findings(quality: pd.DataFrame, details: dict, cards: dict | None = 
     if quality is not None and len(quality):
         bad = quality[(quality.dimension == "consistency") & (quality.status == "fail")]
         for r in bad.to_dict("records"):
-            sample = details.get(r["scenario"], {}).get("orphan_predictions", pd.DataFrame())
-            ids = sample["entity_id"].astype(str).tolist() if "entity_id" in sample else []
+            title = SCENARIOS[r["scenario"]].title
+            if "prediction_entity_exists" in r["check_name"]:
+                # Orphaned predictions: evidence = the orphaned IDs themselves (federated pg x lake check).
+                sample = details.get(r["scenario"], {}).get("orphan_predictions", pd.DataFrame())
+                ids = sample["entity_id"].astype(str).tolist() if "entity_id" in sample else []
+                kind, what = "orphaned_predictions", "prediction(s) reference records missing from the system of record"
+            else:
+                # Any other referential control (e.g. unit_in_master_data) is a master-data gap - different
+                # evidence, different remediation. Never mix in the orphaned-prediction IDs.
+                ids, kind, what = [], "master_data_gap", f"record(s) fail {r['check_name']}"
             out.append(
                 Finding(
                     r["scenario"],
                     "data_integrity",
                     r["check_name"],
-                    f"{SCENARIOS[r['scenario']].title}: {int(r['failed_rows'])} record(s) fail {r['check_name']}",
-                    {"failed_rows": int(r["failed_rows"]), "rows_checked": int(r["rows_checked"]), "sample_ids": ids},
+                    f"{title}: {int(r['failed_rows'])} {what}",
+                    {"kind": kind, "check": r["check_name"], "failed_rows": int(r["failed_rows"]),
+                     "rows_checked": int(r["rows_checked"]), "sample_ids": ids},
                 )
             )
     for key, card in (cards or {}).items():
@@ -179,7 +189,7 @@ def extract_findings(quality: pd.DataFrame, details: dict, cards: dict | None = 
                 Finding(
                     key,
                     "model_deterioration",
-                    f"{key}-model",
+                    f"{key}-release-gate",  # distinct from weekly degradation so neither overwrites the other
                     f"{SCENARIOS[key].title}: release gate failed",
                     {
                         "below_gate": True,
@@ -279,22 +289,22 @@ def determine(f: Finding, all_findings: list[Finding] | None = None) -> Determin
         }
     elif f.finding_type == "data_integrity":
         severity = "critical" if tier == "high" else "serious"
-        why.append(
-            f"{ev['failed_rows']} prediction(s) reference records missing from the system of record "
-            f"(federated pg × lake control)."
-        )
-        tombstoned = bool(ev.get("sample_ids")) and all("PURGED" in i for i in ev["sample_ids"])
-        rec["reconcile"] = (
-            {
-                "option": "purged_legitimately",
-                "rationale": "Every orphaned ID carries the retention-purge tombstone - void the predictions.",
-            }
-            if tombstoned
-            else {
-                "option": "lost_in_pipeline",
-                "rationale": "No purge tombstone on the orphaned IDs - treat as pipeline loss, restore and re-score.",
-            }
-        )
+        if ev.get("kind") == "master_data_gap":
+            why.append(f"{ev['failed_rows']} record(s) reference units missing from governed master data ({ev['check']}).")
+            rec["reconcile"] = {"option": "master_data_gap",
+                                "rationale": "The records are valid but their unit is not registered: fix master data, "
+                                             "do not void or re-score anything."}
+        else:
+            why.append(f"{ev['failed_rows']} prediction(s) reference records missing from the system of record "
+                       "(federated pg × lake control).")
+            tombstoned = bool(ev.get("sample_ids")) and all("PURGED" in i for i in ev["sample_ids"])
+            rec["reconcile"] = (
+                {"option": "purged_legitimately",
+                 "rationale": "Every orphaned ID carries the retention-purge tombstone - void the predictions."}
+                if tombstoned else
+                {"option": "lost_in_pipeline",
+                 "rationale": "No purge tombstone on the orphaned IDs - treat as pipeline loss, restore and re-score."}
+            )
     elif f.finding_type == "fairness_disparity":
         severity = "critical" if tier == "high" else "serious"
         why.append(f"Disparity by {ev['attribute']} for {', '.join(ev['groups'])} vs {ev['reference_group']}, "
@@ -365,71 +375,52 @@ class Registry:
     def __init__(self, ledger: Ledger):
         self.ledger = ledger
         self.db = ledger.db
-        self._lock = threading.Lock()
         self.db.executescript(SCHEMA)
 
     # ------------------------------------------------------------------ intake
     def intake(self, findings: list[Finding], at: datetime | None = None) -> list[dict]:
-        """Open an issue per new finding; refresh evidence on recurrences. Idempotent across runs."""
+        """Open an issue per new finding; refresh evidence on recurrences. Idempotent across runs and safe
+        across processes: lookup, ID allocation and insert happen under the database write lock."""
         out = []
         for f in findings:
             det = determine(f, findings)
-            row = self.db.execute(
-                "SELECT * FROM issues WHERE fingerprint=? AND status NOT IN ('resolved','accepted_risk')", (f.fingerprint,)
-            ).fetchone()
-            if row:
-                self.db.execute(
-                    "UPDATE issues SET occurrences=occurrences+1, evidence=? WHERE issue_id=?",
-                    (json.dumps(f.evidence, default=str), row["issue_id"]),
-                )
-                self.db.commit()
-                out.append(self.issue(row["issue_id"]))
-                continue
-            opened = at or datetime.now(UTC)
-            pw = pathway(det.pathway)
-            with self._lock:
-                n = self.db.execute("SELECT COUNT(*) FROM issues").fetchone()[0] + 1
-                iid = f"ISS-{n:04d}"
-                self.db.execute(
-                    "INSERT INTO issues (issue_id, fingerprint, scenario, finding_type, subject, title, severity, pathway,"
-                    " stage_key, status, authority_body, authority_action, opened_at, stage_started_at, contain_due,"
-                    " correct_due, evidence, determination, depends_on) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        iid,
-                        f.fingerprint,
-                        f.scenario,
-                        f.finding_type,
-                        f.subject,
-                        f.title,
-                        det.severity,
-                        det.pathway,
-                        pw["stages"][0]["key"],
-                        "open",
-                        det.authority["body"],
-                        det.authority["action"],
-                        _ts(opened),
-                        _ts(opened),
-                        (opened + timedelta(days=det.contain_days)).date().isoformat(),
-                        (opened + timedelta(days=det.correct_days)).date().isoformat(),
-                        json.dumps(f.evidence, default=str),
-                        json.dumps(asdict(det)),
-                        json.dumps(det.depends_on),
-                    ),
-                )
-                self.db.commit()
-            self.ledger.record(
-                "resolution-engine",
-                "service",
-                "issue.opened",
-                f.scenario,
-                iid,
-                {
-                    "pathway": det.pathway,
-                    "severity": det.severity,
-                    "authority": det.authority["body"],
-                    "rationale": det.rationale,
-                },
-            )
+            with self.ledger.transaction():
+                row = self.db.execute(
+                    "SELECT * FROM issues WHERE fingerprint=? AND status NOT IN ('resolved','accepted_risk')",
+                    (f.fingerprint,),
+                ).fetchone()
+                if row:
+                    self.db.execute(
+                        "UPDATE issues SET occurrences=occurrences+1, evidence=? WHERE issue_id=?",
+                        (json.dumps(f.evidence, default=str), row["issue_id"]),
+                    )
+                    iid = row["issue_id"]
+                else:
+                    opened = at or datetime.now(UTC)
+                    pw = pathway(det.pathway)
+                    n = self.db.execute(
+                        "SELECT COALESCE(MAX(CAST(substr(issue_id, 5) AS INTEGER)), 0) + 1 FROM issues"
+                    ).fetchone()[0]
+                    iid = f"ISS-{n:04d}"
+                    self.db.execute(
+                        "INSERT INTO issues (issue_id, fingerprint, scenario, finding_type, subject, title, severity,"
+                        " pathway, stage_key, status, authority_body, authority_action, opened_at, stage_started_at,"
+                        " contain_due, correct_due, evidence, determination, depends_on)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            iid, f.fingerprint, f.scenario, f.finding_type, f.subject, f.title, det.severity, det.pathway,
+                            pw["stages"][0]["key"], "open", det.authority["body"], det.authority["action"],
+                            _ts(opened), _ts(opened),
+                            (opened + timedelta(days=det.contain_days)).date().isoformat(),
+                            (opened + timedelta(days=det.correct_days)).date().isoformat(),
+                            json.dumps(f.evidence, default=str), json.dumps(asdict(det)), json.dumps(det.depends_on),
+                        ),
+                    )
+                    self.ledger.record(
+                        "resolution-engine", "service", "issue.opened", f.scenario, iid,
+                        {"pathway": det.pathway, "severity": det.severity, "authority": det.authority["body"],
+                         "rationale": det.rationale},
+                    )
             out.append(self.issue(iid))
         return out
 
@@ -444,73 +435,67 @@ class Registry:
         rationale: str,
         at: datetime | None = None,
     ) -> dict:
-        iss = self.issue(issue_id)
-        if iss["status"] in TERMINAL:
-            raise GovernanceError(f"issue already {iss['status']}")
         if len(rationale.strip()) < 10:
             raise GovernanceError("a rationale of at least 10 characters is required for the audit record")
-        st = iss["current_stage"]
-        opt = next((o for o in st["options"] if o["id"] == option_id), None)
-        if opt is None:
-            raise GovernanceError(
-                f"'{option_id}' is not an option at stage '{st['key']}': {[o['id'] for o in st['options']]}"
-            )
-        need = iss["authority_action"] if st["owner"] == "@authority" else "resolve"
-        if need not in allowed:
-            raise PermissionError(
-                f"stage '{st['key']}' requires the '{need}' permission ({iss['authority_body']})"
-                if need != "resolve"
-                else f"role '{role}' is not permitted to 'resolve'"
-            )
-        if st["owner"] == "@authority" and iss["decisions"] and iss["decisions"][-1]["actor"] == actor:
-            raise GovernanceError(
-                "segregation of duties: closure must be signed off by someone other than "
-                "the person who made the preceding decision"
-            )
-        now = at or datetime.now(UTC)
-        recommended = iss["determination"]["recommendations"].get(st["key"], {}).get("option")
-        nxt = opt["next"]
-        with self._lock:
-            self.db.execute(
-                "INSERT INTO issue_decisions (issue_id, stage_key, option_id, next, actor, role, rationale,"
-                " followed_recommendation, decided_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                (
-                    issue_id,
-                    st["key"],
-                    option_id,
-                    nxt,
-                    actor,
-                    role,
-                    rationale,
-                    None if recommended is None else int(recommended == option_id),
-                    _ts(now),
-                ),
-            )
+        with self.ledger.transaction():  # read-check-write atomically; see the guarded UPDATEs below
+            iss = self.issue(issue_id)
+            if iss["status"] in TERMINAL:
+                raise GovernanceError(f"issue already {iss['status']}")
+            st = iss["current_stage"]
+            opt = next((o for o in st["options"] if o["id"] == option_id), None)
+            if opt is None:
+                raise GovernanceError(
+                    f"'{option_id}' is not an option at stage '{st['key']}': {[o['id'] for o in st['options']]}"
+                )
+            need = iss["authority_action"] if st["owner"] == "@authority" else "resolve"
+            if need not in allowed:
+                raise PermissionError(
+                    f"stage '{st['key']}' requires the '{need}' permission ({iss['authority_body']})"
+                    if need != "resolve"
+                    else f"role '{role}' is not permitted to 'resolve'"
+                )
+            if st["owner"] == "@authority" and iss["decisions"] and iss["decisions"][-1]["actor"] == actor:
+                raise GovernanceError(
+                    "segregation of duties: closure must be signed off by someone other than "
+                    "the person who made the preceding decision"
+                )
+            now = at or datetime.now(UTC)
+            recommended = iss["determination"]["recommendations"].get(st["key"], {}).get("option")
+            nxt = opt["next"]
+            guard = " AND stage_key=? AND status NOT IN ('resolved','accepted_risk')"
             if nxt in TERMINAL:
-                self.db.execute("UPDATE issues SET status=?, closed_at=? WHERE issue_id=?", (nxt, _ts(now), issue_id))
+                cur = self.db.execute("UPDATE issues SET status=?, closed_at=? WHERE issue_id=?" + guard,
+                                      (nxt, _ts(now), issue_id, st["key"]))
             elif nxt == "escalate":
                 body = config()["authority"][
                     "critical_high_tier" if scenario_policy(iss["scenario"])["risk_tier"] == "high" else "critical"
                 ]
-                self.db.execute(
+                # Escalation tightens the deadlines to the critical SLA (never loosens them).
+                sla = config()["sla"]["critical"]
+                contain = min(iss["contain_due"], (now + timedelta(days=sla["contain"])).date().isoformat())
+                correct = min(iss["correct_due"], (now + timedelta(days=sla["correct"])).date().isoformat())
+                cur = self.db.execute(
                     "UPDATE issues SET escalated=1, severity='critical', authority_body=?, authority_action=?,"
-                    " status='in_progress' WHERE issue_id=?",
-                    (body["body"], body["action"], issue_id),
+                    " contain_due=?, correct_due=?, status='in_progress' WHERE issue_id=?" + guard,
+                    (body["body"], body["action"], contain, correct, issue_id, st["key"]),
                 )
             else:
-                self.db.execute(
-                    "UPDATE issues SET stage_key=?, stage_started_at=?, status='in_progress' WHERE issue_id=?",
-                    (nxt, _ts(now), issue_id),
+                cur = self.db.execute(
+                    "UPDATE issues SET stage_key=?, stage_started_at=?, status='in_progress' WHERE issue_id=?" + guard,
+                    (nxt, _ts(now), issue_id, st["key"]),
                 )
-            self.db.commit()
-        self.ledger.record(
-            actor,
-            role,
-            "issue.escalated" if nxt == "escalate" else "issue.decision",
-            iss["scenario"],
-            issue_id,
-            {"stage": st["key"], "option": option_id, "next": nxt, "rationale": rationale, "recommended": recommended},
-        )
+            if cur.rowcount != 1:
+                raise GovernanceError("issue was changed concurrently; reload and decide again")
+            self.db.execute(
+                "INSERT INTO issue_decisions (issue_id, stage_key, option_id, next, actor, role, rationale,"
+                " followed_recommendation, decided_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (issue_id, st["key"], option_id, nxt, actor, role, rationale,
+                 None if recommended is None else int(recommended == option_id), _ts(now)),
+            )
+            self.ledger.record(
+                actor, role, "issue.escalated" if nxt == "escalate" else "issue.decision", iss["scenario"], issue_id,
+                {"stage": st["key"], "option": option_id, "next": nxt, "rationale": rationale, "recommended": recommended},
+            )
         return self.issue(issue_id)
 
     # ------------------------------------------------------------------ reads

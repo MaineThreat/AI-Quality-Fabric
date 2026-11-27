@@ -73,9 +73,12 @@ def seed_oversight(data_dir: Path, ledger: Ledger, per_scenario: int = 12, seed:
     rng = np.random.default_rng(seed)
     preds = pd.read_parquet(data_dir / "lake" / "model_predictions")
     for key in SCENARIOS:
-        p = preds[(preds.scenario == key) & (preds.decision != "auto_clear")].sort_values("predicted_at").tail(per_scenario)
+        # Only high-tier decisions are routed to a human approver (as in the API); limited-tier flags are not.
+        routed = preds[(preds.scenario == key) & (preds.decision == "human_review")]
+        p = routed.sort_values("predicted_at").tail(per_scenario)
         for i, row in enumerate(p.itertuples()):
-            rid = ledger.request_approval(key, row.entity_id, row.model_version, float(row.score), "scoring-service")
+            rid = ledger.request_approval(key, row.entity_id, row.model_version, float(row.score), "scoring-service",
+                                          "service")
             if i < per_scenario * 2 // 3:
                 decision = "approved" if rng.random() < 0.75 else "rejected"
                 why = {"approved": "Reviewed source record; risk drivers confirmed, intervention warranted.",
@@ -146,6 +149,8 @@ def build_all(data_dir: Path, model_dir: Path, reports_dir: Path, ledger_path: P
     kpis = reporting.compute_kpis(backend, ledger, cards, details, roadmap)
     (reports_dir / "kpis.json").write_text(json.dumps(kpis, indent=2, default=str))
     reporting.write_dashboard(kpis, reports_dir / "executive_dashboard.html")
+    summary_audit = ledger.verify()
+    ledger.close()  # single self-contained file (WAL folded in) for the image, CI artifacts and evidence
     return {"gates": {k: c["release_gate"]["passed"] for k, c in cards.items()},
             "dq_failed": int((dq.status == "fail").sum()), "dq_checks": len(dq),
-            "resolution": roadmap["summary"], "audit": ledger.verify()}
+            "resolution": roadmap["summary"], "audit": summary_audit}
