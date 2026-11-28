@@ -28,11 +28,38 @@ request ─► certification ─► authority ─► policy lock ─► admissib
 
 When an owner records **"suspend auto-clear"** on a model risk review (`route_all_to_review`), the gate enforces it on every later decision for that scenario until the issue is closed: no case can be auto-cleared. "Lower the review threshold" (`raise_threshold`) works the same way. The receipt records which constraint applied, who decided it and when, so the decision and its enforcement sit in one evidence chain.
 
-### Ordering: receipt first, then side effects
+### Atomicity: no gap between check and use
 
-For predictions, the release receipt is written **before** any side effect, such as opening an approval request or recording the prediction in the ledger. The ledger entry references the receipt that authorised it.
+Validation, the action and its receipt are **one unit of work** (`Gate.execute`). There is no window in which a
+policy, certificate or credential can change between the check and the action it authorises.
 
-For state-changing human decisions (approvals, issue decisions), state and segregation-of-duties checks are evaluated atomically with the change, under the database write lock. A failure there produces a refusal receipt.
+1. **One transaction.** `BEGIN IMMEDIATE` on the governance database, with the receipt store ATTACHed to the same
+   connection. Both files use rollback-journal mode, because SQLite commits attached databases atomically only
+   outside WAL mode.
+2. **Validate inside the transaction:** certification, authority (role, scope, live credential), the policy lock,
+   and the runtime constraints from governance decisions, read as one consistent snapshot.
+3. **Act inside the transaction.** Scoring, approval requests, approval and issue decisions with their
+   segregation-of-duties guards, and ledger events all join the same transaction.
+4. **Fence.** Immediately before commit the gate re-validates:
+   - the policy hash is unchanged;
+   - the certificate is the same one and is still valid, not revoked or expired;
+   - the credential is still active, not revoked.
+
+   If anything differs, the unit aborts.
+5. **Append the signed receipt and COMMIT.** The action and its receipt become durable together, or neither does.
+
+On refusal the whole unit rolls back, and a refusal receipt is then written on its own: a refused action leaves
+exactly one artifact, the receipt explaining why. If the evidence store itself is unavailable, the request fails
+closed (503) with no action. If even the refusal receipt cannot be written, the response says so (`receipt_id: null`).
+
+**Replay protection.** An `Idempotency-Key` header, scoped to the credential, makes retries safe. A repeated key
+with the same input returns the original receipt and executes nothing; a repeated key with a different input is
+refused (409).
+
+**Concurrency.** Writers are serialised by an in-process re-entrant lock and by SQLite's write lock (across
+processes). Every statement on a shared connection runs under that lock, so a concurrent request can neither
+interleave with an open transaction nor read its uncommitted writes. A test races eight decisions on one approval;
+exactly one is released.
 
 ## The receipt
 
@@ -69,9 +96,11 @@ The replay report also states whether the locked policy has changed since the re
 | Key | Held by | Used for |
 |---|---|---|
 | Certification key | build / CI only; deleted from the image in the layer that used it | signing model certificates |
-| Receipt key | the running service (mounted secret; the service refuses to start without it) | signing decision receipts |
+| Receipt key | the running service (its own mounted directory; the service refuses to start without it, or if the keyring does not list it as active) | signing decision receipts |
 
 The service can verify certificates but cannot create them. An auditor can verify receipts but cannot create them.
+Canonical form, rotation, revocation and the standalone verifier are specified in
+[`../assurance/cryptographic-assurance.md`](../assurance/cryptographic-assurance.md).
 
 ## Regulatory mapping (engineering interpretation, not legal advice)
 
@@ -102,10 +131,18 @@ The service can verify certificates but cannot create them. An auditor can verif
 | Receipt edited / model swapped after release | `test_receipt_tampering_and_model_swap_are_detected` | chain invalid at that receipt; replay fails |
 | Wrong verification key | `test_receipts_cannot_be_verified_with_the_wrong_key` | signature invalid |
 | No receipt key | `test_service_refuses_to_start_without_a_receipt_key` | service does not start |
+| Policy changed between validation and commit | `test_policy_change_between_validation_and_execution_rolls_back`, `test_approval_decision_rolls_back_when_policy_changes` | 409, action rolled back, refusal receipt with `fence.policy_lock` |
+| Credential revoked mid-flight | `test_credential_revoked_mid_flight_rolls_back` | 409 rolled back, then 401 |
+| Certificate revoked mid-flight | `test_certificate_revoked_mid_flight_rolls_back` | 409 rolled back, then refused at T=0 |
+| Retried request | `test_idempotent_retry_returns_the_original_receipt_and_acts_once` | original receipt, nothing executed twice |
+| Idempotency key reused with another input | `test_idempotency_key_reused_with_different_input_is_refused` | 409 `replay_protection` |
+| Concurrent decisions on one approval | `test_concurrent_decisions_on_one_approval_release_exactly_once` | exactly one 200 |
+| Receipt write fails / evidence store down / crash before commit | `test_receipt_write_failure_rolls_back_the_action`, `test_evidence_store_down_fails_closed_without_acting`, `test_commit_failure_leaves_no_partial_state` | 503, no partial state, chain valid |
 
 ## Limits
 
 - **Unauthenticated requests** (unknown or expired key) get 401 *without* a receipt: identity is unproven, so there is no operator to bind. They are counted in `/metrics`.
-- **Keys live on disk.** Production needs an HSM or KMS, key rotation with a published key history, and external anchoring of the chain head, for example a periodically signed timestamp. This is the same gap as G3 in the risk assessment.
+- **Keys live on disk.** Rotation, a public key history (keyring) and compromise revocation are implemented. Not implemented: HSM/KMS custody and external anchoring of the chain head, for example a periodically signed timestamp. See the evaluation in `cryptographic-assurance.md` §8. This is the same gap as G3 in the risk assessment.
+- **Single-node atomicity.** The atomic unit relies on SQLite's single-writer transaction. A multi-node deployment needs a shared transactional store (e.g. PostgreSQL with the receipt table in the same database) or an outbox with a commit-time fence. The design carries over, but the implementation does not.
 - **Sealed inputs are personal data** in real deployments and need retention rules and access control. Here they are synthetic.
 - **Fairness constraints** that require a group attribute (`route_group_to_review`) cannot be enforced at the API, because attributes are deliberately not model inputs. Enforcing them needs a governed attribute service at the boundary.

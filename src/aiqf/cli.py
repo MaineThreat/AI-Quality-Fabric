@@ -10,6 +10,12 @@ from pathlib import Path
 from aiqf.scenarios import ROOT
 
 
+def _pem(public) -> str:
+    from cryptography.hazmat.primitives import serialization
+
+    return public.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="aiqf", description="Enterprise Data Intelligence & AI Quality Fabric")
     ap.add_argument("--data", default=str(ROOT / "data"))
@@ -41,10 +47,15 @@ def main(argv: list[str] | None = None) -> int:
     pol.add_argument("action", choices=["lock", "check"])
     pol.add_argument("--by", help="approver recorded in the lock (required for lock)")
     rc = sub.add_parser("receipts", help="verify the decision-receipt chain or replay one receipt")
-    rc.add_argument("action", choices=["verify", "replay", "list"])
+    rc.add_argument("action", choices=["verify", "replay", "list", "export", "rotate-key", "revoke-key"])
     rc.add_argument("receipt_id", nargs="?")
     rc.add_argument("--db", default=str(ROOT / "artifacts" / "receipts.db"))
-    rc.add_argument("--public-key", help="receipt signer public key (PEM); default: derived from the local key")
+    rc.add_argument("--public-key", help="receipt signer public key (PEM); default: the keyring / local key")
+    rc.add_argument("--keyring", help="receipt keyring (default: next to the receipt key)")
+    rc.add_argument("--out", help="export: bundle directory")
+    rc.add_argument("--key-id", help="revoke-key: the compromised key")
+    rc.add_argument("--compromised-after", help="revoke-key: ISO time from which its signatures are untrusted")
+    rc.add_argument("--reason", help="revoke-key: why")
     ini = sub.add_parser("init-secrets", help="generate all stack credentials (idempotent; --force rotates)")
     ini.add_argument("--force", action="store_true")
     k = sub.add_parser("keys", help="manage hashed API keys")
@@ -157,14 +168,47 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "receipts":
         import os
 
+        from aiqf.control import keyring as kr
         from aiqf.control.gate import replay
         from aiqf.control.receipts import ReceiptStore
         from aiqf.control.signing import Signer, load_public
 
-        key = Path(os.getenv("AIQF_RECEIPT_KEY", ROOT / "secrets" / "signing" / "receipts_ed25519.pem"))
+        key = Path(os.getenv("AIQF_RECEIPT_KEY", ROOT / "secrets" / "receipts" / "receipts_ed25519.pem"))
+        ring_path = Path(a.keyring or os.getenv("AIQF_RECEIPT_KEYRING", key.parent / "receipt_keyring.json"))
+        if a.action == "rotate-key":
+            old, new = kr.rotate(key, ring_path)
+            print(f"rotated receipt key {old} -> {new}; {old} retired (public key kept in {ring_path} so its "
+                  "receipts still verify; private key destroyed). Running services switch on their next receipt.")
+            return 0
+        if a.action == "revoke-key":
+            if not (a.key_id and a.compromised_after and a.reason):
+                print("--key-id, --compromised-after and --reason are required", file=sys.stderr)
+                return 2
+            kr.revoke(ring_path, a.key_id, a.compromised_after, a.reason)
+            print(f"key {a.key_id} revoked from {a.compromised_after}: receipts it signed after that no longer verify")
+            return 0
         signer = Signer.load(key) if key.exists() else Signer.generate()
-        public = load_public(a.public_key) if a.public_key else signer.public
+        if a.public_key:
+            trust = kr.Keyring.single(load_public(a.public_key))
+        elif ring_path.exists():
+            trust = kr.Keyring.load(ring_path)
+        else:
+            trust = kr.Keyring.single(signer.public)
+        public = trust
         store = ReceiptStore(a.db, signer)
+        if a.action == "export":
+            if not a.out:
+                print("--out is required", file=sys.stderr)
+                return 2
+            doc = json.loads(ring_path.read_text()) if ring_path.exists() and not a.public_key else {
+                "format": kr.FORMAT, "keys": [{"key_id": k.key_id, "activated_at": k.activated_at,
+                                               "public_pem": _pem(k.public), "retired_at": None,
+                                               "compromised_after": None, "reason": None}
+                                              for k in trust.keys.values()]}
+            m = store.export(a.out, doc)
+            print(f"exported {m['receipts']} receipts to {a.out} (head {m['head_hash'][:16]}...); verify with "
+                  f"python scripts/verify_receipts.py {a.out}")
+            return 0
         if a.action == "verify":
             res = store.verify_chain(public)
             print(json.dumps(res, indent=2))

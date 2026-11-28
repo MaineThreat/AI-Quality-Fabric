@@ -99,10 +99,11 @@ class ReceiptStore:
         alias under which the store is ATTACHed to another connection (the execution gate's atomic unit).
         The chain_lock update takes the store's write lock before the chain head is read, so concurrent
         writers through different connections can never fork the chain."""
+        signer = self.signer.current()  # one key snapshot for this receipt (rotation-safe)
         body = dict(body)
         body.setdefault("receipt_id", f"rcpt-{uuid.uuid4().hex[:16]}")
         body.setdefault("ended_at", _now())
-        body["signer_key_id"] = self.signer.key_id
+        body["signer_key_id"] = signer.key_id
         if sealed_input is not None:
             body["input_sha256"] = sha256(canonical(sealed_input))
         conn.execute(f"UPDATE {schema}.chain_lock SET n = n + 1 WHERE id = 1")
@@ -110,12 +111,12 @@ class ReceiptStore:
         prev = row[0] if row else GENESIS
         body["prev_hash"] = prev
         h = sha256(prev.encode() + canonical(body))
-        sig = self.signer.sign(bytes.fromhex(h))
+        sig = signer.sign(bytes.fromhex(h))
         conn.execute(
             f"INSERT INTO {schema}.receipts (receipt_id, created_at, action, outcome, scenario, subject, body, prev_hash,"
             " receipt_hash, signature, signer_key_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (body["receipt_id"], body["ended_at"], body["action"], body["outcome"], body.get("scenario"),
-             body.get("subject"), canonical(body).decode(), prev, h, sig, self.signer.key_id))
+             body.get("subject"), canonical(body).decode(), prev, h, sig, signer.key_id))
         if sealed_input is not None:
             conn.execute(f"INSERT INTO {schema}.sealed_inputs VALUES (?,?,?)",
                          (body["receipt_id"], body["input_sha256"], canonical(sealed_input).decode()))
@@ -146,9 +147,19 @@ class ReceiptStore:
         rows = self.db.execute(sql + " ORDER BY seq DESC LIMIT ?", args).fetchall()
         return [json.loads(r["body"]) | {"receipt_hash": r["receipt_hash"]} for r in rows]
 
-    def verify_chain(self, public_key) -> dict:
-        """Recompute every hash, check every link and every signature."""
-        prev, n = GENESIS, 0
+    def revocations(self) -> dict[str, str]:
+        """receipt_id -> id of the released receipt.revoke receipt that withdrew it."""
+        rows = self.db.execute("SELECT receipt_id, subject FROM receipts WHERE action='receipt.revoke' "
+                               "AND outcome='released'").fetchall()
+        return {r["subject"]: r["receipt_id"] for r in rows}
+
+    def verify_chain(self, trust) -> dict:
+        """Recompute every hash, check every link, every signature, and that the signing key was valid at the
+        signing time (keyring: rotation and compromise). ``trust`` is a Keyring or a single public key."""
+        from aiqf.control.keyring import Keyring
+
+        ring = trust if isinstance(trust, Keyring) else Keyring.single(trust)
+        prev, n, last_t, keys = GENESIS, 0, "", {}
         for r in self.db.execute("SELECT * FROM receipts ORDER BY seq"):
             body = json.loads(r["body"])
             h = sha256(r["prev_hash"].encode() + canonical(body))
@@ -157,9 +168,41 @@ class ReceiptStore:
                 problems.append("chain link broken")
             if h != r["receipt_hash"]:
                 problems.append("receipt content altered")
-            if not verify(public_key, bytes.fromhex(r["receipt_hash"]), r["signature"]):
+            if body.get("signer_key_id") != r["signer_key_id"]:
+                problems.append("signer key id mismatch")
+            k = ring.keys.get(r["signer_key_id"])
+            if k is None or not verify(k.public, bytes.fromhex(r["receipt_hash"]), r["signature"]):
                 problems.append("signature invalid")
+            ok, why = ring.check(r["signer_key_id"], body.get("ended_at"))
+            if not ok:
+                problems.append(why)
+            if body.get("ended_at", "") < last_t:
+                problems.append("signing time goes backwards along the chain (back-dated receipt)")
             if problems:
                 return {"valid": False, "receipts": n, "broken_at": r["receipt_id"], "problems": problems}
-            prev, n = r["receipt_hash"], n + 1
-        return {"valid": True, "receipts": n, "head_hash": prev}
+            prev, n, last_t = r["receipt_hash"], n + 1, body.get("ended_at", "")
+            keys[r["signer_key_id"]] = keys.get(r["signer_key_id"], 0) + 1
+        return {"valid": True, "receipts": n, "head_hash": prev, "signed_by": keys,
+                "revoked_receipts": self.revocations()}
+
+    def export(self, out: str | Path, keyring_doc: dict) -> dict:
+        """Write a self-contained evidence bundle that `scripts/verify_receipts.py` checks without this codebase."""
+        out = Path(out)
+        out.mkdir(parents=True, exist_ok=True)
+        rows = self.db.execute("SELECT * FROM receipts ORDER BY seq").fetchall()
+        lines = [canonical({"seq": r["seq"], "receipt_id": r["receipt_id"], "body": json.loads(r["body"]),
+                            "prev_hash": r["prev_hash"], "receipt_hash": r["receipt_hash"],
+                            "signature": r["signature"], "signer_key_id": r["signer_key_id"]}).decode() for r in rows]
+        sealed = [canonical({"receipt_id": r["receipt_id"], "input_sha256": r["input_sha256"],
+                             "input": json.loads(r["canonical_input"])}).decode()
+                  for r in self.db.execute("SELECT * FROM sealed_inputs ORDER BY receipt_id")]
+        files = {"receipts.jsonl": "\n".join(lines) + "\n", "sealed_inputs.jsonl": "\n".join(sealed) + "\n",
+                 "keyring.json": json.dumps(keyring_doc, indent=2)}
+        for name, text in files.items():
+            (out / name).write_text(text)
+        manifest = {"format": "aiqf-evidence-bundle/1", "canonical_form": "AIQF-C14N-1", "created_at": _now(),
+                    "receipts": len(rows), "head_hash": rows[-1]["receipt_hash"] if rows else GENESIS,
+                    "files": {n: sha256(t.encode()) for n, t in files.items()}}
+        (out / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        return manifest
+

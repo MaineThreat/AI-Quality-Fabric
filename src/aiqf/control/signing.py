@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import os
+from datetime import date, datetime
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
@@ -19,9 +20,27 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 
+def _jsonable(o):
+    """The only non-JSON types allowed into signed content, each with ONE fixed representation."""
+    if isinstance(o, datetime | date):
+        return o.isoformat()
+    if isinstance(o, Path):
+        return str(o)
+    if hasattr(o, "item") and callable(o.item):  # numpy scalar -> exact Python int/float/bool
+        return o.item()
+    raise TypeError(f"{type(o).__name__} is not allowed in canonical (signed) content")
+
+
 def canonical(obj) -> bytes:
-    """Canonical JSON bytes: the only form that is ever hashed or signed."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str).encode()
+    """AIQF-C14N-1 canonical JSON bytes: the only form that is ever hashed or signed.
+
+    UTF-8 JSON, object keys sorted by code point, no insignificant whitespace, non-ASCII escaped as \\uXXXX,
+    floats in shortest round-trip form, NaN/Infinity rejected, and no implicit stringification of unknown types
+    (a set or arbitrary object raises instead of producing an order-dependent string).
+    Specified in docs/assurance/cryptographic-assurance.md; re-implemented independently in
+    scripts/verify_receipts.py. Invariant: canonical(json.loads(canonical(x))) == canonical(x)."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False,
+                      default=_jsonable).encode()
 
 
 def sha256(data: bytes) -> str:
@@ -63,11 +82,49 @@ class Signer:
                                                      serialization.NoEncryption()))
         os.chmod(path, 0o600)
 
+    def current(self) -> Signer:
+        return self
+
     def public_pem(self) -> bytes:
         return self.public.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
 
     def sign(self, data: bytes) -> str:
         return base64.b64encode(self._private.sign(data)).decode()
+
+
+class FileSigner:
+    """A signer bound to a key file: picks up a rotated key on the next signature, without a restart.
+
+    ``current()`` returns an immutable Signer snapshot (one reference swap), so a caller that takes the snapshot
+    once and uses its key_id and sign() together can never pair one key's id with another key's signature."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self._mtime = self.path.stat().st_mtime_ns
+        self._snap = Signer.load(self.path)
+
+    def current(self) -> Signer:
+        try:
+            mtime = self.path.stat().st_mtime_ns
+        except FileNotFoundError:
+            raise RuntimeError(f"receipt signing key {self.path} disappeared") from None
+        if mtime != self._mtime:
+            self._snap, self._mtime = Signer.load(self.path), mtime
+        return self._snap
+
+    @property
+    def key_id(self) -> str:
+        return self.current().key_id
+
+    @property
+    def public(self) -> Ed25519PublicKey:
+        return self.current().public
+
+    def public_pem(self) -> bytes:
+        return self.current().public_pem()
+
+    def sign(self, data: bytes) -> str:
+        return self.current().sign(data)
 
 
 def load_public(path: str | Path) -> Ed25519PublicKey:

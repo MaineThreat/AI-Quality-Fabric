@@ -73,7 +73,7 @@ jobs:
           docker run -d --name api -p 127.0.0.1:8000:8000 \
             -e AIQF_API_KEYS_FILE=/run/secrets/api_keys.json \
             -v "$PWD/secrets/api_keys.json:/run/secrets/api_keys.json:ro" \
-            -v "$PWD/secrets/signing/receipts_ed25519.pem:/run/secrets/receipts_ed25519.pem:ro" aiqf:local
+            -v "$PWD/secrets/receipts:/run/secrets/receipts:ro" aiqf:local
       - name: Wait for the API to be ready (fails the job if it never is)
         run: |
           for i in $(seq 1 30); do curl -sf localhost:8000/ready && exit 0; sleep 2; done

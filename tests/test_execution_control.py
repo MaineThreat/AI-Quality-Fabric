@@ -194,7 +194,7 @@ def test_receipts_cannot_be_verified_with_the_wrong_key(env):
         predict(c)
     store = ReceiptStore(env["models"].parent / "receipts.db", Signer.load(os.environ["AIQF_RECEIPT_KEY"]))
     assert store.verify_chain(store.signer.public)["valid"]
-    assert store.verify_chain(Signer.generate().public)["problems"] == ["signature invalid"]
+    assert "signature invalid" in store.verify_chain(Signer.generate().public)["problems"]
 
 
 def test_service_refuses_to_start_without_a_receipt_key(env, monkeypatch):

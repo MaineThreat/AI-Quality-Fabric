@@ -30,10 +30,11 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from aiqf import ml, resolution
 from aiqf.control import certification, policy_lock
 from aiqf.control.gate import Check, ExecutionRefused, Gate, Operator, effective_threshold, replay, route, score_records
+from aiqf.control.keyring import EPOCH, Keyring
 from aiqf.control.receipts import ReceiptStore
-from aiqf.control.signing import Signer, load_public, sha256
+from aiqf.control.signing import FileSigner, Signer, load_public, sha256
 from aiqf.governance.evidence import build_evidence_pack
-from aiqf.governance.ledger import Ledger
+from aiqf.governance.ledger import GovernanceError, Ledger
 from aiqf.scenarios import ROOT, SCENARIOS, Scenario, policies, scenario_policy
 from aiqf.security import ConfigurationError, KeyStore
 
@@ -66,6 +67,10 @@ class IssueDecision(BaseModel):
     rationale: str = Field(..., min_length=10, max_length=2000)
 
 
+class Revocation(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=2000)
+
+
 class Decision(BaseModel):
     decision: Literal["approved", "rejected"]
     rationale: str = Field(..., min_length=10, max_length=2000)
@@ -83,9 +88,9 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     metrics: Counter = Counter()
 
     # Execution control plane: receipt signer (runtime key), certification verifier (public key only), policy lock.
-    receipt_key = Path(os.getenv("AIQF_RECEIPT_KEY", ROOT / "secrets" / "signing" / "receipts_ed25519.pem"))
+    receipt_key = Path(os.getenv("AIQF_RECEIPT_KEY", ROOT / "secrets" / "receipts" / "receipts_ed25519.pem"))
     if receipt_key.exists():
-        signer = Signer.load(receipt_key)
+        signer = FileSigner(receipt_key)  # hot-reloads after `aiqf receipts rotate-key`
     elif keystore.mode == "demo":
         signer = Signer.generate()  # demo only: ephemeral, reported on /health
     else:
@@ -93,6 +98,15 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
                                  "(decisions cannot be released without signed receipts)")
     cert_pub_path = Path(os.getenv("AIQF_CERT_PUBLIC_KEY", model_dir.parent / certification.PUBKEY_FILE))
     cert_public = load_public(cert_pub_path) if cert_pub_path.exists() else None
+    keyring_path = Path(os.getenv("AIQF_RECEIPT_KEYRING", receipt_key.parent / "receipt_keyring.json"))
+
+    def trust() -> Keyring:
+        """The public keyring receipts are verified against (re-read: rotation/revocation apply at once)."""
+        return Keyring.load(keyring_path) if keyring_path.exists() else Keyring.single(signer.public)
+
+    if keyring_path.exists() and signer.key_id not in trust().active():
+        raise ConfigurationError(f"receipt key {signer.key_id} is not an active key in {keyring_path}: "
+                                 "the service would sign receipts no verifier trusts")
     receipts_db = os.getenv("AIQF_RECEIPTS_DB", str(model_dir.parent / "receipts.db"))
     effective_policy = policy_lock.current_hashes()  # the policy this process loaded at start
 
@@ -371,7 +385,38 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     @app.get("/v1/receipts/verify", tags=["execution control"])
     def verify_receipts(request: Request, _: Principal = Depends(require("audit"))):
         store = request.app.state.gate.store
-        return store.verify_chain(store.signer.public) | {"signer_key_id": store.signer.key_id}
+        return store.verify_chain(trust()) | {"signer_key_id": store.signer.key_id}
+
+    @app.get("/v1/receipts/keyring", tags=["execution control"])
+    def receipt_keyring(_: Principal = Depends(require("read"))):
+        if keyring_path.exists():
+            return json.loads(keyring_path.read_text())
+        return {"format": "aiqf-receipt-keyring/1", "keys": [
+            {"key_id": signer.key_id, "public_pem": signer.public_pem().decode(), "activated_at": EPOCH,
+             "retired_at": None, "compromised_after": None, "reason": "no keyring file: single active key"}]}
+
+    @app.post("/v1/receipts/{receipt_id}/revoke", tags=["execution control"])
+    def revoke_receipt(receipt_id: str, body: Revocation, request: Request, p: Principal = Depends(principal)):
+        """Withdraw a decision's evidential standing. Nothing is edited: a signed receipt.revoke receipt is appended
+        to the chain, through the same atomic gate (authority = signoff, policy lock, fence)."""
+        gate: Gate = request.app.state.gate
+        try:
+            target = gate.store.get(receipt_id)
+        except KeyError:
+            raise HTTPException(404, "unknown receipt") from None
+        sealed = {"receipt_id": receipt_id, "reason": body.reason}
+        with gate.execute("receipt.revoke", p.operator(), target.get("scenario"), receipt_id,
+                          sealed_input=sealed) as u:
+            db = gate.ledger.db
+            if target["action"] == "receipt.revoke":
+                raise GovernanceError("a revocation cannot itself be revoked; issue a new decision instead")
+            if db.execute("SELECT 1 FROM rc.receipts WHERE action='receipt.revoke' AND outcome='released' "
+                          "AND subject=?", (receipt_id,)).fetchone():
+                raise GovernanceError(f"receipt {receipt_id} is already revoked")
+            u.checks.append(Check("admissibility", True, "target exists, is not a revocation, not yet revoked"))
+            u.result = {"revoked_receipt_id": receipt_id, "revoked_receipt_hash": target["receipt_hash"],
+                        "reason": body.reason}
+        return u.result | {"receipt_id": u.receipt["receipt_id"]}
 
     @app.get("/v1/receipts/public-key", tags=["execution control"], response_class=PlainTextResponse)
     def receipt_public_key(request: Request, _: Principal = Depends(require("read"))):
@@ -388,7 +433,7 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     def replay_receipt(receipt_id: str, request: Request, _: Principal = Depends(require("audit"))):
         store = request.app.state.gate.store
         try:
-            return replay(store, receipt_id, model_dir, store.signer.public)
+            return replay(store, receipt_id, model_dir, trust())
         except KeyError:
             raise HTTPException(404, "unknown receipt") from None
 

@@ -33,7 +33,8 @@ CONSTRAINING_OPTIONS = {
 }
 
 #: API action -> permission it needs (from [access] in policies.toml)
-ACTION_PERMISSION = {"predict": "predict", "approval.decide": "approve", "issue.decide": "resolve"}
+ACTION_PERMISSION = {"predict": "predict", "approval.decide": "approve", "issue.decide": "resolve",
+                     "receipt.revoke": "signoff"}
 
 REGULATORY_BASIS = {
     "eu_ai_act": ["Art. 12 record-keeping (execution-bound traceability)",
@@ -267,14 +268,22 @@ def effective_threshold(base: float, constraints: list[dict]) -> float:
     return round(base + sum(c.get("delta", 0.0) for c in constraints if c["type"] == "threshold_delta"), 4)
 
 
-def replay(store: ReceiptStore, receipt_id: str, model_dir: Path, public_key) -> dict:
+def replay(store: ReceiptStore, receipt_id: str, model_dir: Path, trust) -> dict:
     """Recompute a decision from its receipt, sealed input and the certified model - independent of app logs."""
     from aiqf import ml
+    from aiqf.control.keyring import Keyring
     from aiqf.control.signing import verify
 
+    ring = trust if isinstance(trust, Keyring) else Keyring.single(trust)
     r = store.get(receipt_id)
     report = {"receipt_id": receipt_id, "action": r["action"], "outcome": r["outcome"]}
-    report["signature_valid"] = verify(public_key, bytes.fromhex(r["receipt_hash"]), r["signature"])
+    k = ring.keys.get(r.get("signer_key_id"))
+    report["signature_valid"] = k is not None and verify(k.public, bytes.fromhex(r["receipt_hash"]), r["signature"])
+    report["signing_key_valid"], report["signing_key_status"] = ring.check(r.get("signer_key_id"), r.get("ended_at"))
+    revoked_by = store.revocations().get(receipt_id)
+    report["revoked"] = revoked_by is not None
+    if revoked_by:
+        report["revoked_by_receipt"] = revoked_by
     body = {k: v for k, v in r.items() if k not in ("receipt_hash", "signature")}
     report["hash_valid"] = sha256(body["prev_hash"].encode() + canonical(body)) == r["receipt_hash"]
     sealed = store.sealed_input(receipt_id)
@@ -296,5 +305,6 @@ def replay(store: ReceiptStore, receipt_id: str, model_dir: Path, public_key) ->
             recorded = [x["decision"] for x in res["results"]]
             report["scores_match"] = scores == [x["score"] for x in res["results"]]
             report["decisions_match"] = decisions == recorded
-    report["replay_verified"] = all(v for k, v in report.items() if isinstance(v, bool) and k != "policy_unchanged_since")
+    report["replay_verified"] = all(v for k, v in report.items()
+                                    if isinstance(v, bool) and k not in ("policy_unchanged_since", "revoked"))
     return report

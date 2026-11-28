@@ -10,7 +10,8 @@ Writes (all git-ignored):
   secrets/api_keys.json                 hashed API keys mounted into the API          (hashes only)
   secrets/api_keys.local.json           plaintext API keys for local use / e2e tests  (mode 0600)
   secrets/signing/certification_ed25519.pem   model certification key (build time)        (mode 0600)
-  secrets/signing/receipts_ed25519.pem        decision-receipt signing key (runtime)      (mode 0600)
+  secrets/receipts/receipts_ed25519.pem       decision-receipt signing key (runtime)      (mode 0644, own dir)
+  secrets/receipts/receipt_keyring.json       PUBLIC receipt keyring: versions, rotation, revocation
 
 The TLS keystore for Trino is created inside the stack by the ``trino-certs`` service.
 In a shared environment, replace these files with your secrets manager / PKI.
@@ -82,15 +83,25 @@ def init_secrets(root: Path, force: bool = False) -> list[Path]:
     os.chmod(db, 0o644)  # read by the trino user inside the container; contains hashes only
     written += [users_path, db]
 
+    from aiqf.control import keyring
     from aiqf.control.signing import Signer
 
+    # The receipt key lives in its own directory: the API container mounts that directory (so it sees an atomic
+    # key rotation, which a single-file bind mount would hide) without ever seeing the certification key.
+    ring = root / "secrets" / "receipts" / "receipt_keyring.json"
     for name in ("certification_ed25519.pem", "receipts_ed25519.pem"):
-        path = root / "secrets" / "signing" / name
-        if force:
-            path.unlink(missing_ok=True)
-        Signer.load(path, create=True)
+        path = root / "secrets" / ("receipts" if name.startswith("receipts") else "signing") / name
+        if name.startswith("receipts") and force and path.exists():
+            keyring.rotate(path, ring)  # rotate, never orphan: existing receipts keep verifying
+        else:
+            if force:
+                path.unlink(missing_ok=True)
+            Signer.load(path, create=True)
         os.chmod(path, 0o644 if name.startswith("receipts") else 0o600)  # receipts key is read by the API container
+        if name.startswith("receipts"):
+            keyring.register(ring, Signer.load(path), keyring.EPOCH if not ring.exists() else None)
         written.append(path)
+    written.append(ring)
 
     hashed, plain = root / "secrets" / "api_keys.json", root / "secrets" / "api_keys.local.json"
     if force or not hashed.exists() or not plain.exists():

@@ -137,7 +137,7 @@ services:
       AIQF_DATA_DIR: /work/data
       AIQF_API_KEYS_FILE: /run/secrets/api_keys.json
       # T=0 execution control: runtime receipt key (secret), certification PUBLIC key, separate receipt store
-      AIQF_RECEIPT_KEY: /run/secrets/receipts_ed25519.pem
+      AIQF_RECEIPT_KEY: /run/secrets/receipts/receipts_ed25519.pem
       AIQF_CERT_PUBLIC_KEY: /work/artifacts/certification_ed25519.pub.pem
       AIQF_RECEIPTS_DB: /work/artifacts/receipts.db
     volumes:
@@ -145,7 +145,7 @@ services:
       - ./reports:/work/reports:ro
       - ./data:/work/data:ro
       - ./secrets/api_keys.json:/run/secrets/api_keys.json:ro
-      - ./secrets/signing/receipts_ed25519.pem:/run/secrets/receipts_ed25519.pem:ro
+      - ./secrets/receipts:/run/secrets/receipts:ro   # directory mount: key rotation is visible without restart
     depends_on: { bootstrap: { condition: service_completed_successfully } }
 
   # --- BI and orchestration (validated by .github/workflows/integrations.yml) -------------

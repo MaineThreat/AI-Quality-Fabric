@@ -17,7 +17,7 @@ RUN AIQF_CERT_SIGNING_KEY=/tmp/certification_ed25519.pem python -m aiqf.cli --da
  && rm -f /tmp/certification_ed25519.pem
 # The runtime receipt-signing key is NOT in the image: mount it at AIQF_RECEIPT_KEY (the API refuses to start without).
 ENV AIQF_MODEL_DIR=/app/artifacts/models AIQF_REPORTS_DIR=/app/reports AIQF_LEDGER=/app/artifacts/governance.db \
-    AIQF_RECEIPT_KEY=/run/secrets/receipts_ed25519.pem
+    AIQF_RECEIPT_KEY=/run/secrets/receipts/receipts_ed25519.pem
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s CMD python -c "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"
 CMD ["uvicorn", "--factory", "aiqf.api.app:create_app", "--host", "0.0.0.0", "--port", "8000"]
