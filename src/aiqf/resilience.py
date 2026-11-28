@@ -73,13 +73,13 @@ class _NullSigner:
 def _chain_state(gov: Path, rc: Path, trust: Keyring) -> dict:
     out: dict = {}
     try:
-        led = Ledger(gov)
+        led = Ledger(gov, readonly=True)  # verification never writes: works on a store we may only read
         out["ledger"] = led.verify()
         led.close()
     except sqlite3.DatabaseError as e:
         out["ledger"] = {"valid": False, "error": f"unreadable: {e}"}
     try:
-        st = ReceiptStore(rc, _NullSigner())
+        st = ReceiptStore(rc, _NullSigner(), readonly=True)
         out["receipts"] = st.verify_chain(trust)
         st.db.close()
     except sqlite3.DatabaseError as e:

@@ -73,15 +73,22 @@ def _now() -> str:
 
 
 class ReceiptStore:
-    def __init__(self, path: str | Path, signer: Signer):
-        from aiqf.governance.ledger import create_private
+    def __init__(self, path: str | Path, signer: Signer, readonly: bool = False):
+        """``readonly``: open for verification only (SQLite mode=ro, no schema or journal changes) - works on a
+        store the caller may read but not write, e.g. the operator inspecting the service's evidence store."""
+        from aiqf.governance.ledger import LockedConnection, create_private, use_rollback_journal
 
         self.path = str(path)
-        create_private(self.path)
         self.signer = signer
-        from aiqf.governance.ledger import LockedConnection, use_rollback_journal
-
         self._lock = threading.RLock()
+        if readonly:
+            if not Path(self.path).exists():
+                raise sqlite3.OperationalError(f"unable to open database file {self.path}")
+            raw = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False, isolation_level=None)
+            raw.row_factory = sqlite3.Row
+            self.db = LockedConnection(raw, self._lock)
+            return
+        create_private(self.path)
         raw = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=30)
         raw.row_factory = sqlite3.Row
         if self.path != ":memory:":

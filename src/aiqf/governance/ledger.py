@@ -135,10 +135,18 @@ class Ledger:
     """Writers are serialised across threads (a lock) AND processes (SQLite ``BEGIN IMMEDIATE``), so the API,
     the pipeline and Airflow can share one database without forking the hash chain."""
 
-    def __init__(self, path: str | Path = ":memory:"):
+    def __init__(self, path: str | Path = ":memory:", readonly: bool = False):
         self.path = str(path)
-        create_private(self.path)
         self._lock = threading.RLock()
+        self._depth = 0
+        if readonly:  # verification only: no schema, journal or permission changes; works on a read-only file
+            if not Path(self.path).exists():
+                raise sqlite3.OperationalError(f"unable to open database file {self.path}")
+            raw = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, check_same_thread=False, isolation_level=None)
+            raw.row_factory = sqlite3.Row
+            self.db = LockedConnection(raw, self._lock)
+            return
+        create_private(self.path)
         raw = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=30)
         raw.row_factory = sqlite3.Row
         if self.path != ":memory:":

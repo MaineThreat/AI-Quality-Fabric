@@ -308,3 +308,31 @@ def test_restore_into_a_shared_setgid_state_dir_keeps_group_write_and_no_world_a
     mode = stat.S_IMODE((state / "gov.db").stat().st_mode)
     assert mode & 0o060 == 0o060 and mode & 0o007 == 0, oct(mode)
 
+
+def test_restore_measures_pre_restore_state_from_a_store_it_may_only_read(keyed, tmp_path):
+    """Container layout: the operator can read, not write, the service-owned receipt store. The pre-restore
+    measurement (data lost after the backup point, INV-1 'before' state) must still work - found by the live drill,
+    where it silently returned nothing."""
+    with client_for(keyed) as c:
+        predict(c)
+    b = resilience.create(tmp_path / "bk", signer=FileSigner(keyed["key"]), **_paths(keyed))
+    with client_for(keyed) as c:
+        predict(c)  # one receipt after the backup point
+    rc = keyed["models"].parent / "receipts.db"
+    real_connect = sqlite3.connect
+
+    def read_only_connect(target, *a, **k):  # every connection may read, none may write (root ignores chmod)
+        conn = real_connect(target, *a, **k)
+        conn.execute("PRAGMA query_only=ON")
+        return conn
+
+    resilience.sqlite3.connect = read_only_connect
+    try:
+        state = resilience._chain_state(keyed["tmp"] / "gov.db", rc, resilience.load_anchor())
+    finally:
+        resilience.sqlite3.connect = real_connect
+    assert state["receipts"].get("valid") and state["receipts"]["receipts"] == 2, state
+    assert state["ledger"].get("valid"), state
+    out = resilience.restore(tmp_path / "bk" / b["backup_id"], signer=FileSigner(keyed["key"]), by="ops", **_paths(keyed))
+    assert out["receipts_after_backup_point"] == 1
+
