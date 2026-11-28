@@ -28,7 +28,7 @@ def client(platform, tmp_path, monkeypatch):
 def test_health_and_readiness(client):
     health = client.get("/health").json()
     assert health["status"] == "ok" and health["auth_mode"] == "keys" and len(health["receipt_signer"]) == 16
-    assert client.get("/ready").json()["models"] == ["finance", "healthcare", "manufacturing"]
+    assert client.get("/ready").json() == {"status": "ready"}, "unauthenticated probe discloses nothing else"
 
 
 def test_authentication_and_authorisation(client):

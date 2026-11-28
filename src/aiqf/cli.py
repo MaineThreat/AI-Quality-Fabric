@@ -293,7 +293,14 @@ def main(argv: list[str] | None = None) -> int:
         print(key)
         return 0
     if a.cmd == "serve":
+        import os
+
         import uvicorn
+
+        if os.getenv("AIQF_AUTH_MODE") == "demo" and a.host not in ("127.0.0.1", "localhost", "::1"):
+            print("refusing to serve demo credentials (publicly known keys) on a non-loopback address "
+                  f"'{a.host}'; use AIQF_AUTH_MODE=keys", file=sys.stderr)
+            return 2
 
         uvicorn.run("aiqf.api.app:create_app", factory=True, host=a.host, port=a.port)
         return 0

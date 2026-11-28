@@ -123,6 +123,7 @@ def write_dashboard(kpis: dict, path: Path) -> Path:
     payload = json.dumps(kpis, default=str).replace("</", "<\\/")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(template.replace("/*__KPIS__*/null", payload))
+    (path.parent / "executive_kpis.json").write_text(json.dumps(kpis, default=str))  # served to authenticated callers
     return path
 
 

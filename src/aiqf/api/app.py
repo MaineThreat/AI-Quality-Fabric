@@ -24,7 +24,7 @@ from typing import Literal
 import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from aiqf import ml, resolution
@@ -145,6 +145,32 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
             return p
         return dep
 
+    # Credential scope applies to READS as well as writes: a scenario-scoped credential sees only its scenarios.
+    def in_scope(p: Principal, scenario: str | None) -> bool:
+        return p.scenarios is None or (scenario is not None and scenario in p.scenarios)
+
+    def need_scope(p: Principal, scenario: str | None) -> None:
+        if not in_scope(p, scenario):
+            metrics["authz_denials"] += 1
+            raise HTTPException(403, f"credential {p.key_id} is not scoped to '{scenario}'")
+
+    def need_unscoped(p: Principal, what: str) -> None:
+        if p.scenarios is not None:
+            metrics["authz_denials"] += 1
+            raise HTTPException(403, f"{what} is organisation-wide and requires an unscoped credential")
+
+    class _ScopedRegistry:
+        """Registry view limited to a principal's scenarios (used to build scoped roadmaps)."""
+
+        def __init__(self, reg, p: Principal):
+            self._reg, self._p = reg, p
+
+        def issues(self, status=None, scenario=None):
+            return [i for i in self._reg.issues(status, scenario) if in_scope(self._p, i["scenario"])]
+
+        def __getattr__(self, name):
+            return getattr(self._reg, name)
+
     @app.exception_handler(RequestValidationError)
     async def contract_violation(request: Request, exc: RequestValidationError):
         # FastAPI validates the body before resolving dependencies, so authenticate here first: an unauthenticated
@@ -175,10 +201,28 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
             "detail": str(exc), "control": "execution_gate", "receipt_id": (exc.receipt or {}).get("receipt_id"),
             "checks": [c.__dict__ for c in exc.checks]})
 
+    max_body = int(os.getenv("AIQF_MAX_BODY_BYTES", 1_000_000))
+
     @app.middleware("http")
     async def count(request: Request, call_next):
         t0 = time.perf_counter()
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = max_body + 1
+        if declared > max_body:  # reject before the body is read (chunked bodies are bounded by the contracts)
+            metrics["http_413"] += 1
+            return JSONResponse(status_code=413, content={"detail": f"request body exceeds {max_body} bytes"})
         resp = await call_next(request)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Cache-Control", "no-store")
+        if resp.headers.get("content-type", "").startswith("text/html"):
+            resp.headers.setdefault("Content-Security-Policy",
+                                    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' "
+                                    "'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+                                    "base-uri 'none'; form-action 'self'")
         metrics[f"http_{resp.status_code}"] += 1
         metrics["latency_ms_total"] += (time.perf_counter() - t0) * 1000
         return resp
@@ -220,16 +264,21 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     def ready(request: Request):
         loaded = sorted(request.app.state.models)
         if len(loaded) < len(SCENARIOS):
-            raise HTTPException(503, {"loaded": loaded, "hint": "run `aiqf build` to train and gate models"})
+            raise HTTPException(503, {"status": "not_ready", "reason": "models not loaded"})
         st = execution_status(request)
         blocked = [k for k, v in st["certification"].items() if not v["passed"]]
         if blocked or not st["policy_lock"]["passed"]:
-            raise HTTPException(503, {"not_executable": blocked, "policy_lock": st["policy_lock"]["detail"]})
-        return {"status": "ready", "models": loaded}
+            # unauthenticated probe: say THAT it is not executable; the reasons are on /v1/execution/status
+            raise HTTPException(503, {"status": "not_ready", "not_executable": blocked,
+                                      "policy_lock_ok": st["policy_lock"]["passed"]})
+        return {"status": "ready"}
 
     @app.get("/v1/execution/status", tags=["execution control"])
-    def exec_status(request: Request, _: Principal = Depends(require("read"))):
-        return json.loads(json.dumps(execution_status(request), default=str))
+    def exec_status(request: Request, p: Principal = Depends(require("read"))):
+        st = execution_status(request)
+        st["certification"] = {k: v for k, v in st["certification"].items() if in_scope(p, k)}
+        st["runtime_constraints"] = {k: v for k, v in st["runtime_constraints"].items() if in_scope(p, k)}
+        return json.loads(json.dumps(st, default=str))
 
     @app.get("/metrics", response_class=PlainTextResponse)
     def prom(_: Principal = Depends(require("audit"))):  # operational counters are not public
@@ -237,10 +286,10 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
                        for k, v in sorted(metrics.items()))
 
     @app.get("/v1/scenarios")
-    def scenarios(request: Request):
+    def scenarios(request: Request, p: Principal = Depends(require("read"))):  # thresholds are not public
         return [{"key": s.key, "title": s.title, "use_case": s.use_case, **scenario_policy(s.key),
                  "model_version": (request.app.state.models.get(s.key) or {}).get("card", {}).get("model_version")}
-                for s in SCENARIOS.values()]
+                for s in SCENARIOS.values() if in_scope(p, s.key)]
 
     # ------------------------------------------------------------------ scoring (one route per scenario)
     def add_scoring_routes(sc: Scenario):
@@ -288,7 +337,8 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
             return u.result | {"receipt_id": u.receipt["receipt_id"]}
 
         @app.get(f"/v1/{sc.key}/model-card", tags=[sc.key])
-        def model_card(request: Request, _: Principal = Depends(require("read"))):
+        def model_card(request: Request, p: Principal = Depends(require("read"))):
+            need_scope(p, sc.key)
             bundle = request.app.state.models.get(sc.key)
             if bundle is None:
                 raise HTTPException(404, "no model")
@@ -300,8 +350,11 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     # ------------------------------------------------------------------ human oversight
     @app.get("/v1/approvals", tags=["governance"])
     def list_approvals(request: Request, status: str | None = "pending", scenario: str | None = None,
-                       _: Principal = Depends(require("read"))):
-        return request.app.state.ledger.approvals(status=status or None, scenario=scenario)
+                       p: Principal = Depends(require("read"))):
+        if scenario:
+            need_scope(p, scenario)
+        return [a for a in request.app.state.ledger.approvals(status=status or None, scenario=scenario)
+                if in_scope(p, a["scenario"])]
 
     @app.post("/v1/approvals/{request_id}/decision", tags=["governance"])
     def decide(request_id: str, body: Decision, request: Request, p: Principal = Depends(require("approve")),
@@ -330,17 +383,22 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     # ------------------------------------------------------------------ resolution pathways & roadmap
     @app.get("/v1/issues", tags=["resolution"])
     def list_issues(request: Request, status: str | None = "active", scenario: str | None = None,
-                    _: Principal = Depends(require("read"))):
+                    p: Principal = Depends(require("read"))):
         reg: resolution.Registry = request.app.state.registry
-        return json.loads(json.dumps(reg.issues(status=status or None, scenario=scenario), default=str))
+        if scenario:
+            need_scope(p, scenario)
+        items = [i for i in reg.issues(status=status or None, scenario=scenario) if in_scope(p, i["scenario"])]
+        return json.loads(json.dumps(items, default=str))
 
     @app.get("/v1/issues/{issue_id}", tags=["resolution"])
-    def get_issue(issue_id: str, request: Request, _: Principal = Depends(require("read"))):
+    def get_issue(issue_id: str, request: Request, p: Principal = Depends(require("read"))):
         reg: resolution.Registry = request.app.state.registry
         try:
             iss = reg.issue(issue_id)
         except KeyError:
             raise HTTPException(404, "unknown issue") from None
+        if not in_scope(p, iss["scenario"]):
+            raise HTTPException(404, "unknown issue")  # do not confirm that an out-of-scope id exists
         iss["pathway_stages"] = resolution.pathway(iss["pathway"])["stages"]
         iss["roadmap"] = resolution.issue_roadmap(iss, resolution.datetime.now(resolution.UTC).date())
         return json.loads(json.dumps(iss, default=str))
@@ -369,21 +427,25 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         return u.result | {"receipt_id": u.receipt["receipt_id"]}
 
     @app.get("/v1/roadmap", tags=["resolution"])
-    def roadmap(request: Request, _: Principal = Depends(require("read"))):
-        return json.loads(json.dumps(resolution.build_roadmap(request.app.state.registry), default=str))
+    def roadmap(request: Request, p: Principal = Depends(require("read"))):
+        reg = _ScopedRegistry(request.app.state.registry, p)
+        return json.loads(json.dumps(resolution.build_roadmap(reg), default=str))
 
     @app.get("/v1/roadmap/brief", tags=["resolution"], response_class=PlainTextResponse)
-    def brief(request: Request, _: Principal = Depends(require("read"))):
-        return resolution.executive_brief(resolution.build_roadmap(request.app.state.registry))
+    def brief(request: Request, p: Principal = Depends(require("read"))):
+        return resolution.executive_brief(resolution.build_roadmap(_ScopedRegistry(request.app.state.registry, p)))
 
     # ------------------------------------------------------------------ decision receipts
     @app.get("/v1/receipts", tags=["execution control"])
     def list_receipts(request: Request, outcome: str | None = None, limit: int = Query(50, ge=1, le=500),
-                      _: Principal = Depends(require("audit"))):
-        return request.app.state.gate.store.list(limit, outcome)
+                      p: Principal = Depends(require("audit"))):
+        if p.scenarios is None:
+            return request.app.state.gate.store.list(limit, outcome)
+        return [r for r in request.app.state.gate.store.list(5000, outcome) if in_scope(p, r.get("scenario"))][:limit]
 
     @app.get("/v1/receipts/verify", tags=["execution control"])
-    def verify_receipts(request: Request, _: Principal = Depends(require("audit"))):
+    def verify_receipts(request: Request, p: Principal = Depends(require("audit"))):
+        need_unscoped(p, "chain verification")
         store = request.app.state.gate.store
         return store.verify_chain(trust()) | {"signer_key_id": store.signer.key_id}
 
@@ -423,34 +485,45 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         return request.app.state.gate.store.signer.public_pem().decode()
 
     @app.get("/v1/receipts/{receipt_id}", tags=["execution control"])
-    def get_receipt(receipt_id: str, request: Request, _: Principal = Depends(require("audit"))):
+    def get_receipt(receipt_id: str, request: Request, p: Principal = Depends(require("audit"))):
         try:
-            return request.app.state.gate.store.get(receipt_id)
+            r = request.app.state.gate.store.get(receipt_id)
         except KeyError:
             raise HTTPException(404, "unknown receipt") from None
+        if not in_scope(p, r.get("scenario")):
+            raise HTTPException(404, "unknown receipt")
+        return r
 
     @app.get("/v1/receipts/{receipt_id}/replay", tags=["execution control"])
-    def replay_receipt(receipt_id: str, request: Request, _: Principal = Depends(require("audit"))):
+    def replay_receipt(receipt_id: str, request: Request, p: Principal = Depends(require("audit"))):
         store = request.app.state.gate.store
         try:
+            if not in_scope(p, store.get(receipt_id).get("scenario")):
+                raise KeyError(receipt_id)
             return replay(store, receipt_id, model_dir, trust())
         except KeyError:
             raise HTTPException(404, "unknown receipt") from None
 
     # ------------------------------------------------------------------ audit & evidence
     @app.get("/v1/audit/verify", tags=["audit"])
-    def verify(request: Request, _: Principal = Depends(require("audit"))):
+    def verify(request: Request, p: Principal = Depends(require("audit"))):
+        need_unscoped(p, "audit chain verification")
         return request.app.state.ledger.verify()
 
     @app.get("/v1/audit/events", tags=["audit"])
     def events(request: Request, scenario: str | None = None, limit: int = Query(100, ge=1, le=1000),
-               _: Principal = Depends(require("audit"))):
+               p: Principal = Depends(require("audit"))):
+        if p.scenarios is not None and scenario is None:
+            raise HTTPException(403, "a scoped credential must name one of its scenarios")
+        if scenario:
+            need_scope(p, scenario)
         return json.loads(request.app.state.ledger.events(scenario, min(limit, 1000)).to_json(orient="records"))
 
     @app.get("/v1/evidence/{scenario}", tags=["audit"])
-    def evidence(scenario: str, request: Request, _: Principal = Depends(require("audit"))):
+    def evidence(scenario: str, request: Request, p: Principal = Depends(require("audit"))):
         if scenario not in SCENARIOS:
             raise HTTPException(404, "unknown scenario")
+        need_scope(p, scenario)
         q = data_dir / "lake" / "quality_results"
         quality = pd.read_parquet(q) if q.exists() else None
         return build_evidence_pack(scenario, request.app.state.ledger, model_dir, quality)
@@ -460,12 +533,18 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     def review_console():
         return (STATIC / "review.html").read_text()
 
-    @app.get("/dashboard", include_in_schema=False)
+    @app.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
     def dashboard():
-        path = reports_dir / "executive_dashboard.html"
+        # The page shell only: no data is embedded. It asks for a key and calls /v1/dashboard/kpis.
+        return (STATIC / "dashboard.html").read_text()
+
+    @app.get("/v1/dashboard/kpis", tags=["reporting"])
+    def dashboard_kpis(p: Principal = Depends(require("read"))):
+        need_unscoped(p, "the executive dashboard")
+        path = reports_dir / "executive_kpis.json"
         if not path.exists():
             raise HTTPException(404, "dashboard not built - run `aiqf build`")
-        return FileResponse(path)
+        return json.loads(path.read_text())
 
     return app
 

@@ -72,6 +72,10 @@ test("executive dashboard renders KPIs, charts and risks without errors", async 
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(BASE + "/dashboard");
+  // the served page embeds no data: it asks for a credential and fetches the KPIs with it
+  assert.equal(await page.locator("#tiles .tile").count(), 0);
+  await page.getByLabel("API key").fill(key("executive"));
+  await page.getByRole("button", { name: "Open dashboard" }).click();
   for (const k of ["healthcare", "finance", "manufacturing"]) await page.locator(`[data-scenario="${k}"]`).waitFor();
   assert.equal(await page.locator("#tiles .tile").count(), 5);
   assert.ok(await page.locator("#ch-auc svg path").count() >= 3, "AUC chart has a line per scenario");
@@ -110,5 +114,32 @@ test("risk owner records a pathway decision; the issue advances to its next stag
   assert.equal(after.decisions.length, issue.decisions.length + 1);
   assert.equal(after.decisions.at(-1).actor, KEYS.risk_owner.actor);
   if (rec) assert.equal(after.decisions.at(-1).followed_recommendation, 1);
+  await page.close();
+});
+
+test("stored markup in governance records is rendered as text, never executed", async () => {
+  const payload = `<img src=x onerror="window.__xss=1">E2E-XSS-${Date.now()}`;
+  const pred = await api("/v1/healthcare/predict", key("analyst"), { records: [{ ...HIGH, entity_id: payload }] });
+  assert.equal(pred.status, 200);
+  const page = await browser.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(BASE + "/review");
+  await page.getByLabel("API key").fill(key("reviewer"));
+  await page.getByRole("button", { name: "Load pending" }).click();
+  await page.getByText(payload, { exact: false }).first().waitFor();  // visible literally, as text
+  assert.equal(await page.evaluate(() => window.__xss), undefined, "injected handler must not run");
+  assert.equal(await page.locator("#list img").count(), 0, "no element was created from the payload");
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test("a scoped or invalid credential cannot open the executive dashboard", async () => {
+  const page = await browser.newPage();
+  await page.goto(BASE + "/dashboard");
+  await page.getByLabel("API key").fill("not-a-real-key");
+  await page.getByRole("button", { name: "Open dashboard" }).click();
+  await page.getByText(/Refused \(401\)/).waitFor();
+  assert.equal(await page.locator("#tiles .tile").count(), 0);
   await page.close();
 });

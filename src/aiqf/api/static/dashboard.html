@@ -200,7 +200,7 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
   <footer id="foot"></footer>
 </main>
 <script>
-const K = /*__KPIS__*/null;
+let K = /*__KPIS__*/null;
 const SC = ["healthcare", "finance", "manufacturing"];
 const COLOR = { healthcare: "var(--s1)", finance: "var(--s2)", manufacturing: "var(--s3)" };
 const SHORT = { healthcare: "Healthcare", finance: "Finance", manufacturing: "Manufacturing" };
@@ -457,8 +457,23 @@ function gantt(R) {
   $("tb-gantt").innerHTML = `<table><thead><tr><th>Issue</th><th>Stage</th><th>Phase</th><th>Owner</th><th>Start</th><th>End</th><th>State</th></tr></thead><tbody>${
     rows.flatMap((r) => r.items.map((it) => `<tr><td>${esc(r.issue_id)}</td><td>${esc(it.name)}</td><td>${esc(R.phases.labels[it.phase])}</td><td>${esc(it.owner)}</td><td>${esc(it.start)}</td><td>${esc(it.end)}</td><td>${esc(it.state)}</td></tr>`)).join("")}</tbody></table>`;
 }
-render();
-renderResolution(K && K.resolution);
+function start() { render(); renderResolution(K && K.resolution); }
+if (K || location.protocol === "file:") start();
+else {
+  // Served by the API: KPIs are not embedded. They are fetched with a credential (never put in the URL).
+  const gate = document.createElement("form");
+  gate.id = "key-gate"; gate.className = "card"; gate.setAttribute("aria-label", "Open dashboard");
+  gate.innerHTML = `<p><strong>Executive dashboard</strong>: enter an API key (an unscoped credential with <code>read</code>).</p>
+    <label>API key <input id="dash-key" type="password" autocomplete="off" required></label>
+    <button class="primary" type="submit">Open dashboard</button><p id="dash-err" role="alert" class="muted"></p>`;
+  document.querySelector("main").prepend(gate);
+  gate.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const r = await fetch("/v1/dashboard/kpis", { headers: { "X-API-Key": $("dash-key").value } });
+    if (!r.ok) { $("dash-err").textContent = `Refused (${r.status}): ` + ((await r.json().catch(() => ({}))).detail || ""); return; }
+    K = await r.json(); gate.remove(); start();
+  });
+}
 </script>
 </body>
 </html>
