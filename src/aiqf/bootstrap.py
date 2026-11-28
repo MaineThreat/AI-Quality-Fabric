@@ -9,6 +9,8 @@ Writes (all git-ignored):
                                         non-root trino-init / Superset / Airflow containers via bind mount)
   secrets/api_keys.json                 hashed API keys mounted into the API          (hashes only)
   secrets/api_keys.local.json           plaintext API keys for local use / e2e tests  (mode 0600)
+  secrets/signing/certification_ed25519.pem   model certification key (build time)        (mode 0600)
+  secrets/signing/receipts_ed25519.pem        decision-receipt signing key (runtime)      (mode 0600)
 
 The TLS keystore for Trino is created inside the stack by the ``trino-certs`` service.
 In a shared environment, replace these files with your secrets manager / PKI.
@@ -79,6 +81,16 @@ def init_secrets(root: Path, force: bool = False) -> list[Path]:
     db.write_text("".join(f"{u}:{bcrypt_entry(p)}\n" for u, p in users.items()))
     os.chmod(db, 0o644)  # read by the trino user inside the container; contains hashes only
     written += [users_path, db]
+
+    from aiqf.control.signing import Signer
+
+    for name in ("certification_ed25519.pem", "receipts_ed25519.pem"):
+        path = root / "secrets" / "signing" / name
+        if force:
+            path.unlink(missing_ok=True)
+        Signer.load(path, create=True)
+        os.chmod(path, 0o644 if name.startswith("receipts") else 0o600)  # receipts key is read by the API container
+        written.append(path)
 
     hashed, plain = root / "secrets" / "api_keys.json", root / "secrets" / "api_keys.local.json"
     if force or not hashed.exists() or not plain.exists():

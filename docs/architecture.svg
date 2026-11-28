@@ -100,7 +100,7 @@
     <text class="s" x="480" y="490">RBAC + segregation of duties</text>
     <text class="s" x="480" y="505">human approval for high risk</text>
     <text class="s" x="480" y="520">hash-chained audit ledger</text>
-    <text class="s" x="480" y="535">lineage: data → model → decision</text>
+    <text class="s" x="480" y="535">T=0 gate · signed receipts · replay</text>
     <rect class="box" x="684" y="450" width="202" height="104" rx="8"/>
     <text class="hb" x="696" y="471">INTELLIGENCE</text>
     <text class="s" x="696" y="490">federated outcome KPIs</text>
@@ -117,7 +117,7 @@
   <text class="h" x="36" y="622">GOVERNED AI SERVICES</text>
   <rect class="box" x="36" y="634" width="398" height="50" rx="8"/>
   <text class="b" x="48" y="654">Model API (FastAPI) · /v1/{scenario}/predict</text>
-  <text class="s" x="48" y="672">hashed keys, fail closed → role → contract → score → tier routing</text>
+  <text class="s" x="48" y="672">T=0: cert · authority · policy lock · admissibility → receipt</text>
   <rect class="box" x="36" y="692" width="194" height="46" rx="8"/>
   <text class="b" x="48" y="711">Human review console</text>
   <text class="s" x="48" y="728">approvals + pathway decisions</text>

@@ -32,7 +32,7 @@ This report records how the release was checked, not just whether the tests pass
 | `trino-integration`: **MinIO** RELEASE.2025-04-22T22-12-26Z (built from source) | `b245fbb` | [46073544117](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544117) | ✅ success (job "Trino on minio") |
 | `trino-integration`: **SeaweedFS** 3.80 | `b245fbb` | [46073544117](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544117) | ✅ success (job "Trino on seaweedfs") |
 | `integrations`: Superset and Airflow | `b245fbb` | [46073544142](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544142) | ✅ success, but see note ¹ |
-| all three, after the review fixes | `b0d3f7f` | ci [46075993781](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993781) · trino [46075993616](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993616) · integrations [46075993544](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993544) | see §6 |
+| all three, after the review fixes | `b0d3f7f` | ci [46075993781](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993781) · trino [46075993616](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993616) · integrations [46075993544](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993544) | ✅ all three success (authoritative: `pipefail` active) |
 
 ¹ Before the review, workflow steps ran without `pipefail`, so `check | tee` could not fail a job. The `b245fbb` Airflow result is therefore not conclusive on its own. The `b0d3f7f` runs are the authoritative evidence, and the same check was also run locally (below).
 
@@ -111,8 +111,21 @@ Other defects found during this phase, before the review:
 - **Enterprise identity and secrets.** SSO/OIDC, organisational PKI and a secrets manager are not integrated (gap G2).
 - **MinIO in production.** The verification covers one pinned release built from source. Licensing and distribution (AGPL-3.0, no official images) need a decision before production use.
 - **Mermaid rendering** of `decision-pathways.md`: the diagrams are generated from policy, but have not been rendered or checked here.
-- **Status of the `b0d3f7f` workflow runs** at the time of writing. They were in progress; their outcome is recorded in the README's verification table once complete.
 
 ## 7. Release recommendation
 
 **Fit for release as a portfolio reference implementation on synthetic data**, with the limits in §6 stated alongside it. **Not fit for production use** until §6 is addressed. The highest priority is identity and secrets management, followed by the real-data fairness review.
+
+
+---
+
+## Addendum: execution control at T=0 (after the review)
+
+Prompted by an execution-boundary governance pattern (enforcement at the moment of decision, rather than records afterwards), the platform gained a control plane (`src/aiqf/control/`) that gates every prediction, approval and issue decision. See [execution-control.md](../governance/execution-control.md).
+
+| Evidence | Result |
+|---|---|
+| `tests/test_execution_control.py`: tampered artifact, expired, untrusted or missing certificate, out-of-scope credential, segregation of duties, policy drift, stale policy, inadmissible input, governance-derived constraint, receipt tampering, model swap after release, wrong verification key, missing receipt key | 14 / 14 pass; 113 tests in total |
+| Container: refuses to start without a receipt key; certifies at build with an ephemeral key (no private key in the image); `aiqf policy check` in the build | verified locally |
+| Live: decision released with a receipt; seeded "suspend auto-clear" enforced; replay re-derived identical scores and decisions; chain valid | verified locally against the image and the compose stack (MinIO); CI repeats the replay on every push |
+| Defect found by the container build | `cryptography` used but not declared as a dependency: fixed |

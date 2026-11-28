@@ -41,6 +41,8 @@ services:
       - sh
       - -c
       - aiqf --data /work/data --models /work/artifacts/models --reports /work/reports --ledger /work/artifacts/governance.db build --if-missing && chmod -R a+rwX /work/data /work/artifacts /work/reports
+    environment:
+      AIQF_CERT_SIGNING_KEY: /work/secrets/signing/certification_ed25519.pem   # build-time certification authority
     volumes: [ "./:/work" ]
 
   # 2. Operational system of record.
@@ -134,11 +136,16 @@ services:
       AIQF_REPORTS_DIR: /work/reports
       AIQF_DATA_DIR: /work/data
       AIQF_API_KEYS_FILE: /run/secrets/api_keys.json
+      # T=0 execution control: runtime receipt key (secret), certification PUBLIC key, separate receipt store
+      AIQF_RECEIPT_KEY: /run/secrets/receipts_ed25519.pem
+      AIQF_CERT_PUBLIC_KEY: /work/artifacts/certification_ed25519.pub.pem
+      AIQF_RECEIPTS_DB: /work/artifacts/receipts.db
     volumes:
       - ./artifacts:/work/artifacts
       - ./reports:/work/reports:ro
       - ./data:/work/data:ro
       - ./secrets/api_keys.json:/run/secrets/api_keys.json:ro
+      - ./secrets/signing/receipts_ed25519.pem:/run/secrets/receipts_ed25519.pem:ro
     depends_on: { bootstrap: { condition: service_completed_successfully } }
 
   # --- BI and orchestration (validated by .github/workflows/integrations.yml) -------------

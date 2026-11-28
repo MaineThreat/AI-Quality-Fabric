@@ -36,6 +36,32 @@ def step_train(frames: dict[str, pd.DataFrame], model_dir: Path, ledger: Ledger,
     return cards
 
 
+def certification_signer():
+    """Build-time certification key (separate from the runtime receipt key). Created on first use for local dev."""
+    import os
+
+    from aiqf.control.signing import Signer
+    from aiqf.scenarios import ROOT
+
+    path = os.getenv("AIQF_CERT_SIGNING_KEY", str(ROOT / "secrets" / "signing" / "certification_ed25519.pem"))
+    return Signer.load(path, create=True)
+
+
+def step_certify(cards: dict[str, dict], model_dir: Path, ledger: Ledger) -> dict[str, dict | None]:
+    """Issue a signed certificate for every model that passed its release gate; failed models get none."""
+    from aiqf.control import certification
+
+    signer = certification_signer()
+    out = {}
+    for key, card in cards.items():
+        doc = certification.issue(model_dir, key, card, signer)
+        out[key] = doc
+        ledger.record("certification-authority", "service", "model.certified" if doc else "model.not_certified", key,
+                      card["model_version"], {"certificate_id": doc["certificate"]["certificate_id"]} if doc else
+                      {"reason": "release gate failed"})
+    return out
+
+
 def step_score(frames: dict[str, pd.DataFrame], model_dir: Path, data_dir: Path) -> None:
     preds, evals, fair = [], [], []
     for key, df in frames.items():
@@ -134,6 +160,7 @@ def build_all(data_dir: Path, model_dir: Path, reports_dir: Path, ledger_path: P
     ledger = Ledger(ledger_path)
     frames = step_generate(data_dir, n)
     cards = step_train(frames, model_dir, ledger, data_dir)
+    step_certify(cards, model_dir, ledger)
     step_score(frames, model_dir, data_dir)
     backend = LocalBackend(data_dir)
     dq, details = step_quality(backend, data_dir, ledger)

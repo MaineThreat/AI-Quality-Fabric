@@ -1,5 +1,9 @@
 """Governed model-serving API.
 
+Consequential actions (predictions, approval decisions, issue decisions) pass the T=0 execution gate
+(src/aiqf/control): certification, authority, policy lock and admissibility are proven before anything is
+released, and every outcome - released or refused - gets a signed, chained, replayable decision receipt.
+
 Controls enforced on every request:
   * authentication by API key -> (actor, role); authorisation from ``[access]`` in policies.toml
   * input contract per scenario (pydantic, ranges from the scenario registry); rejections are audited
@@ -24,10 +28,14 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from aiqf import ml, resolution
+from aiqf.control import certification, policy_lock
+from aiqf.control.gate import Check, ExecutionRefused, Gate, Operator, effective_threshold, replay, route, score_records
+from aiqf.control.receipts import ReceiptStore
+from aiqf.control.signing import Signer, load_public, sha256
 from aiqf.governance.evidence import build_evidence_pack
 from aiqf.governance.ledger import GovernanceError, Ledger
 from aiqf.scenarios import ROOT, SCENARIOS, Scenario, policies, scenario_policy
-from aiqf.security import KeyStore
+from aiqf.security import ConfigurationError, KeyStore
 
 STATIC = Path(__file__).parent / "static"
 
@@ -36,6 +44,11 @@ STATIC = Path(__file__).parent / "static"
 class Principal(BaseModel):
     actor: str
     role: str
+    key_id: str = ""
+    scenarios: list[str] | None = None
+
+    def operator(self) -> Operator:
+        return Operator(self.actor, self.role, self.key_id, self.scenarios)
 
 
 def record_model(sc: Scenario) -> type[BaseModel]:
@@ -69,11 +82,34 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     keystore = KeyStore.from_environment(set(access))  # fails closed: no keys file -> the service does not start
     metrics: Counter = Counter()
 
+    # Execution control plane: receipt signer (runtime key), certification verifier (public key only), policy lock.
+    receipt_key = Path(os.getenv("AIQF_RECEIPT_KEY", ROOT / "secrets" / "signing" / "receipts_ed25519.pem"))
+    if receipt_key.exists():
+        signer = Signer.load(receipt_key)
+    elif keystore.mode == "demo":
+        signer = Signer.generate()  # demo only: ephemeral, reported on /health
+    else:
+        raise ConfigurationError(f"No receipt signing key at {receipt_key}: run `aiqf init-secrets` "
+                                 "(decisions cannot be released without signed receipts)")
+    cert_pub_path = Path(os.getenv("AIQF_CERT_PUBLIC_KEY", model_dir.parent / certification.PUBKEY_FILE))
+    cert_public = load_public(cert_pub_path) if cert_pub_path.exists() else None
+    receipts_db = os.getenv("AIQF_RECEIPTS_DB", str(model_dir.parent / "receipts.db"))
+    effective_policy = policy_lock.current_hashes()  # the policy this process loaded at start
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.ledger = Ledger(ledger_path)
         app.state.registry = resolution.Registry(app.state.ledger)
-        app.state.models = {k: b for k in SCENARIOS if (b := ml.load(model_dir, k)) is not None}
+        models, loaded = {}, {}
+        for k in SCENARIOS:
+            art = model_dir / k / "model.joblib"
+            if art.exists():
+                raw = art.read_bytes()  # hash exactly the bytes that are loaded
+                loaded[k] = sha256(raw)
+                models[k] = ml.load(model_dir, k)
+        app.state.models = models
+        app.state.gate = Gate(ReceiptStore(receipts_db, signer), model_dir, access, cert_public, effective_policy,
+                              app.state.registry, loaded)
         yield
 
     app = FastAPI(title="AI Quality Fabric - Governed Model API", version="0.1.0", lifespan=lifespan,
@@ -84,7 +120,8 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         if entry is None:
             metrics["auth_failures"] += 1
             raise HTTPException(401, "missing, invalid or expired X-API-Key")
-        return Principal(actor=entry.actor, role=entry.role)
+        return Principal(actor=entry.actor, role=entry.role, key_id=entry.key_id,
+                         scenarios=list(entry.scenarios) if entry.scenarios is not None else None)
 
     def require(action: str):
         def dep(p: Principal = Depends(principal)) -> Principal:
@@ -103,11 +140,27 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
             metrics["auth_failures"] += 1
             return JSONResponse(status_code=401, content={"detail": "missing, invalid or expired X-API-Key"})
         scenario = request.url.path.split("/")[2] if request.url.path.startswith("/v1/") else None
+        scenario = scenario if scenario in SCENARIOS else None
         metrics["input_rejected"] += 1
         errors = [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()][:20]
-        request.app.state.ledger.record(who.actor, who.role, "input.rejected",
-                                        scenario if scenario in SCENARIOS else None, None, {"errors": errors})
-        return JSONResponse(status_code=422, content={"detail": errors, "control": "input_contract"})
+        request.app.state.ledger.record(who.actor, who.role, "input.rejected", scenario, None, {"errors": errors})
+        # Inadmissible input is a refused execution: it gets a signed receipt too (raw input hashed, never sealed).
+        raw = await request.body()
+        op = Operator(who.actor, who.role, who.key_id, list(who.scenarios) if who.scenarios else None)
+        receipt = request.app.state.gate.store.issue(request.app.state.gate._body(
+            "predict" if request.url.path.endswith("/predict") else "request", "refused",
+            None, op, scenario, request.url.path,
+            [Check("admissibility", False, f"input contract violated: {len(errors)} error(s)")],
+            raw_input_sha256=sha256(raw)))
+        return JSONResponse(status_code=422, content={"detail": errors, "control": "input_contract",
+                                                      "receipt_id": receipt["receipt_id"]})
+
+    @app.exception_handler(ExecutionRefused)
+    async def refused(request: Request, exc: ExecutionRefused):
+        metrics["execution_refused"] += 1
+        return JSONResponse(status_code=exc.status, content={
+            "detail": str(exc), "control": "execution_gate", "receipt_id": exc.receipt["receipt_id"],
+            "checks": [c.__dict__ for c in exc.checks]})
 
     @app.middleware("http")
     async def count(request: Request, call_next):
@@ -120,14 +173,34 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     # ------------------------------------------------------------------ platform
     @app.get("/health")
     def health():
-        return {"status": "ok", "auth_mode": keystore.mode}
+        return {"status": "ok", "auth_mode": keystore.mode,
+                "receipt_signer": "ephemeral (demo)" if not receipt_key.exists() else signer.key_id}
+
+    def execution_status(request: Request) -> dict:
+        gate: Gate = request.app.state.gate
+        certs = {}
+        for k in SCENARIOS:
+            c, cert = gate.check_certification(k, request.app.state.models.get(k))
+            certs[k] = {"passed": c.passed, "detail": c.detail, "certificate_id": (cert or {}).get("certificate_id")}
+        pc, st = gate.check_policy()
+        return {"certification": certs, "policy_lock": {"passed": pc.passed, "detail": pc.detail,
+                                                         "locked_by": st.get("locked_by"), "locked_at": st.get("locked_at")},
+                "runtime_constraints": {k: gate.constraints(k) for k in SCENARIOS}}
 
     @app.get("/ready")
     def ready(request: Request):
         loaded = sorted(request.app.state.models)
         if len(loaded) < len(SCENARIOS):
             raise HTTPException(503, {"loaded": loaded, "hint": "run `aiqf build` to train and gate models"})
+        st = execution_status(request)
+        blocked = [k for k, v in st["certification"].items() if not v["passed"]]
+        if blocked or not st["policy_lock"]["passed"]:
+            raise HTTPException(503, {"not_executable": blocked, "policy_lock": st["policy_lock"]["detail"]})
         return {"status": "ready", "models": loaded}
+
+    @app.get("/v1/execution/status", tags=["execution control"])
+    def exec_status(request: Request, _: Principal = Depends(require("read"))):
+        return json.loads(json.dumps(execution_status(request), default=str))
 
     @app.get("/metrics", response_class=PlainTextResponse)
     def prom(_: Principal = Depends(require("audit"))):  # operational counters are not public
@@ -147,37 +220,41 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
 
         @app.post(f"/v1/{sc.key}/predict", tags=[sc.key], summary=f"Score {sc.title} records")
         def predict(body: Batch, request: Request, p: Principal = Depends(require("predict"))):  # type: ignore
+            gate: Gate = request.app.state.gate
             bundle = request.app.state.models.get(sc.key)
-            if bundle is None:
-                raise HTTPException(503, f"no released model for {sc.key}")
-            card = bundle["card"]
-            if not card["release_gate"]["passed"]:
-                raise HTTPException(503, "model failed its release gate and may not serve")
-            led: Ledger = request.app.state.ledger
             rows = [r.model_dump() for r in body.records]
-            frame = pd.DataFrame(rows)
-            frame[sc.id_col] = frame["entity_id"]
-            for col in (sc.unit_col, sc.date_col, sc.target):
-                frame[col] = None
-            scores = bundle["model"].predict_proba(frame[sc.columns])[:, 1]
-            out = []
-            for row, s in zip(rows, scores, strict=True):
-                s = round(float(s), 4)
-                if s < card["review_threshold"]:
-                    decision, rid = "auto_clear", None
-                elif card["risk_tier"] == "high":
-                    decision = "pending_human_review"
-                    rid = led.request_approval(sc.key, row["entity_id"], card["model_version"], s, p.actor, p.role)
-                else:
-                    decision, rid = "flag_for_inspection", None
-                led.record(p.actor, p.role, "prediction.made", sc.key, row["entity_id"],
-                           {"score": s, "decision": decision, "model_version": card["model_version"],
-                            "approval_request": rid})
+            sealed = {"records": rows}
+            op = p.operator()
+            # T=0: certification, authority and policy lock are proven before anything is scored or released.
+            started, checks, ctx = gate.preflight("predict", op, sc.key, f"batch:{len(rows)}", bundle, sealed)
+            card = bundle["card"]
+            constraints = gate.constraints(sc.key)  # governance decisions enforced as runtime conditions
+            threshold = effective_threshold(card["review_threshold"], constraints)
+            no_auto = any(c["type"] == "no_auto_clear" for c in constraints)
+            checks.append(Check("admissibility", True, "input contract satisfied; "
+                                f"{len(constraints)} runtime constraint(s) applied"))
+            scores = score_records(sc, bundle["model"], rows)
+            results = [{"entity_id": r["entity_id"], "score": s, "decision": route(s, threshold, card["risk_tier"], no_auto)}
+                       for r, s in zip(rows, scores, strict=True)]
+            receipt = gate.release("predict", started, op, sc.key, f"batch:{len(rows)}", checks, sealed,
+                                   model=ctx["model"], policy=ctx["policy"], constraints=constraints,
+                                   result={"risk_tier": card["risk_tier"], "base_threshold": card["review_threshold"],
+                                           "effective_threshold": threshold, "results": results})
+            # Side effects happen only after the release receipt exists.
+            led: Ledger = request.app.state.ledger
+            for res in results:
+                rid = None
+                if res["decision"] == "pending_human_review":
+                    rid = led.request_approval(sc.key, res["entity_id"], card["model_version"], res["score"],
+                                               p.actor, p.role)
+                led.record(p.actor, p.role, "prediction.made", sc.key, res["entity_id"],
+                           {"score": res["score"], "decision": res["decision"], "model_version": card["model_version"],
+                            "approval_request": rid, "receipt_id": receipt["receipt_id"]})
+                res["approval_request_id"] = rid
                 metrics[f"predictions_{sc.key}"] += 1
-                out.append({"entity_id": row["entity_id"], "score": s, "decision": decision,
-                            "approval_request_id": rid})
             return {"model_version": card["model_version"], "risk_tier": card["risk_tier"],
-                    "review_threshold": card["review_threshold"], "results": out}
+                    "review_threshold": threshold, "constraints": constraints,
+                    "receipt_id": receipt["receipt_id"], "results": results}
 
         @app.get(f"/v1/{sc.key}/model-card", tags=[sc.key])
         def model_card(request: Request, _: Principal = Depends(require("read"))):
@@ -197,15 +274,27 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
 
     @app.post("/v1/approvals/{request_id}/decision", tags=["governance"])
     def decide(request_id: str, body: Decision, request: Request, p: Principal = Depends(require("approve"))):
+        gate: Gate = request.app.state.gate
         try:
-            return request.app.state.ledger.decide(request_id, p.actor, body.decision, body.rationale, role=p.role)
+            scenario = request.app.state.ledger.approval(request_id)["scenario"]
         except KeyError:
             raise HTTPException(404, "unknown approval request") from None
+        op = p.operator()
+        sealed = {"request_id": request_id, "decision": body.decision, "rationale": body.rationale}
+        started, checks, ctx = gate.preflight("approval.decide", op, scenario, request_id, sealed_input=sealed)
+        try:
+            # admissibility (state, segregation of duties) is evaluated atomically with the decision itself
+            out = request.app.state.ledger.decide(request_id, p.actor, body.decision, body.rationale, role=p.role)
         except GovernanceError as e:
             metrics["governance_violations"] += 1
             request.app.state.ledger.record(p.actor, p.role, "governance.violation", None, request_id,
                                             {"reason": str(e)})
-            raise HTTPException(409, str(e)) from None
+            gate.refuse("approval.decide", started, op, scenario, request_id,
+                        [*checks, Check("admissibility", False, str(e))], sealed, status=409, **ctx)
+        receipt = gate.release("approval.decide", started, op, scenario, request_id,
+                               [*checks, Check("admissibility", True, "pending, rationale given, requester != reviewer")],
+                               sealed, result={"status": out["status"]}, **ctx)
+        return out | {"receipt_id": receipt["receipt_id"]}
 
     # ------------------------------------------------------------------ resolution pathways & roadmap
     @app.get("/v1/issues", tags=["resolution"])
@@ -228,18 +317,29 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     @app.post("/v1/issues/{issue_id}/decisions", tags=["resolution"])
     def decide_issue(issue_id: str, body: IssueDecision, request: Request, p: Principal = Depends(principal)):
         reg: resolution.Registry = request.app.state.registry
+        gate: Gate = request.app.state.gate
         try:
-            iss = reg.decide(issue_id, p.actor, p.role, access.get(p.role, []), body.option, body.rationale)
+            scenario = reg.issue(issue_id)["scenario"]
         except KeyError:
             raise HTTPException(404, "unknown issue") from None
+        op = p.operator()
+        sealed = {"issue_id": issue_id, "option": body.option, "rationale": body.rationale}
+        started, checks, ctx = gate.preflight("issue.decide", op, scenario, issue_id, sealed_input=sealed)
+        try:
+            iss = reg.decide(issue_id, p.actor, p.role, access.get(p.role, []), body.option, body.rationale)
         except PermissionError as e:
             metrics["authz_denials"] += 1
-            raise HTTPException(403, str(e)) from None
+            gate.refuse("issue.decide", started, op, scenario, issue_id, [*checks, Check("authority", False, str(e))],
+                        sealed, status=403, **ctx)
         except GovernanceError as e:
             metrics["governance_violations"] += 1
             request.app.state.ledger.record(p.actor, p.role, "governance.violation", None, issue_id, {"reason": str(e)})
-            raise HTTPException(409, str(e)) from None
-        return json.loads(json.dumps(iss, default=str))
+            gate.refuse("issue.decide", started, op, scenario, issue_id, [*checks, Check("admissibility", False, str(e))],
+                        sealed, status=409, **ctx)
+        receipt = gate.release("issue.decide", started, op, scenario, issue_id,
+                               [*checks, Check("admissibility", True, "valid option at current stage, rationale given")],
+                               sealed, result={"stage_key": iss["stage_key"], "status": iss["status"]}, **ctx)
+        return json.loads(json.dumps(iss | {"receipt_id": receipt["receipt_id"]}, default=str))
 
     @app.get("/v1/roadmap", tags=["resolution"])
     def roadmap(request: Request, _: Principal = Depends(require("read"))):
@@ -248,6 +348,36 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     @app.get("/v1/roadmap/brief", tags=["resolution"], response_class=PlainTextResponse)
     def brief(request: Request, _: Principal = Depends(require("read"))):
         return resolution.executive_brief(resolution.build_roadmap(request.app.state.registry))
+
+    # ------------------------------------------------------------------ decision receipts
+    @app.get("/v1/receipts", tags=["execution control"])
+    def list_receipts(request: Request, outcome: str | None = None, limit: int = Query(50, ge=1, le=500),
+                      _: Principal = Depends(require("audit"))):
+        return request.app.state.gate.store.list(limit, outcome)
+
+    @app.get("/v1/receipts/verify", tags=["execution control"])
+    def verify_receipts(request: Request, _: Principal = Depends(require("audit"))):
+        store = request.app.state.gate.store
+        return store.verify_chain(store.signer.public) | {"signer_key_id": store.signer.key_id}
+
+    @app.get("/v1/receipts/public-key", tags=["execution control"], response_class=PlainTextResponse)
+    def receipt_public_key(request: Request, _: Principal = Depends(require("read"))):
+        return request.app.state.gate.store.signer.public_pem().decode()
+
+    @app.get("/v1/receipts/{receipt_id}", tags=["execution control"])
+    def get_receipt(receipt_id: str, request: Request, _: Principal = Depends(require("audit"))):
+        try:
+            return request.app.state.gate.store.get(receipt_id)
+        except KeyError:
+            raise HTTPException(404, "unknown receipt") from None
+
+    @app.get("/v1/receipts/{receipt_id}/replay", tags=["execution control"])
+    def replay_receipt(receipt_id: str, request: Request, _: Principal = Depends(require("audit"))):
+        store = request.app.state.gate.store
+        try:
+            return replay(store, receipt_id, model_dir, store.signer.public)
+        except KeyError:
+            raise HTTPException(404, "unknown receipt") from None
 
     # ------------------------------------------------------------------ audit & evidence
     @app.get("/v1/audit/verify", tags=["audit"])

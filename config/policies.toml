@@ -49,3 +49,7 @@ min_group_events = 10        # minimum events in both groups before TPR is judge
 min_group_negatives = 30     # minimum non-events in both groups before FPR is judged
 bootstrap_reps = 4000        # percentile bootstrap draws per comparison
 familywise_alpha = 0.05      # Bonferroni-corrected across all comparisons in one evaluation
+
+[execution]
+# T=0 execution control (src/aiqf/control). A model may only act while its signed certificate is valid.
+certificate_validity_days = 90

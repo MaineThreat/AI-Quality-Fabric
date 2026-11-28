@@ -1,8 +1,18 @@
+import os
+import tempfile
 from pathlib import Path
 
 import pytest
 
-from aiqf.pipeline import build_all
+# Test-only signing keys: never touch the repository's secrets/ directory.
+_KEYS = Path(tempfile.mkdtemp(prefix="aiqf-test-keys-"))
+os.environ.setdefault("AIQF_CERT_SIGNING_KEY", str(_KEYS / "certification_ed25519.pem"))
+os.environ.setdefault("AIQF_RECEIPT_KEY", str(_KEYS / "receipts_ed25519.pem"))
+from aiqf.control.signing import Signer  # noqa: E402
+
+Signer.load(os.environ["AIQF_RECEIPT_KEY"], create=True)
+
+from aiqf.pipeline import build_all  # noqa: E402
 
 
 @pytest.fixture(scope="session")

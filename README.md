@@ -21,7 +21,7 @@ The platform is demonstrated in three regulated domains:
 
 | Deliverable | Where | Proof |
 |---|---|---|
-| **Working automated QA project** | `tests/` (pytest: API contract, SQL, ML, fairness, security, governance, infra drift); `e2e/` (Playwright); `scripts/check_*.py` | 78 unit/API tests · 14 live-Trino integration tests · 4 browser tests · Superset and Airflow integration checks |
+| **Working automated QA project** | `tests/` (pytest: API contract, SQL, ML, fairness, security, execution control, governance, infra drift); `e2e/` (Playwright); `scripts/check_*.py` | 113 unit/API tests · 14 live-Trino integration tests · 4 browser tests · Superset and Airflow integration checks |
 | **Tested ML API with CI/CD** | `src/aiqf/api/` (FastAPI); `.github/workflows/` | lint → tests → **model release gate (incl. fairness)** → container + Playwright → Trino on MinIO and SeaweedFS → Superset / Airflow |
 | **Enterprise AI architecture diagram** | [`docs/architecture.svg`](docs/architecture.svg) | Every box maps to code in this repo |
 | **AI governance & risk assessment** | [`docs/governance/ai-risk-assessment.md`](docs/governance/ai-risk-assessment.md), [`fairness-evaluation.md`](docs/governance/fairness-evaluation.md) | NIST AI RMF structure; risk register with controls linked to code and tests; fairness method and limits; honest gaps |
@@ -48,6 +48,19 @@ Decisions are recorded in the review console (`/review`) or through `POST /v1/is
 - the roadmap section of the dashboard
 - `reports/executive_brief.md`: decisions required, milestones by horizon, and the pathway for each issue with its rationale
 - `lake.quality.resolution_roadmap`, queryable from Trino and Superset
+
+## Execution control at T=0
+
+Logs show what happened. The execution gate decides **whether it may happen**. Before any prediction, approval or issue decision is released, the platform proves four things:
+
+1. **Certification:** a signed certificate binds the model version to its exact artifact hash, its gate and fairness result, and an expiry.
+2. **Authority:** the credential is valid, holds the role, and is scoped to this scenario; segregation of duties holds.
+3. **Policy lock:** the policy in force is byte-identical to the approved lock.
+4. **Admissibility:** the input satisfies the contract, and **governance decisions are enforced as runtime conditions**. For example, "suspend auto-clear" on a model review stops all auto-clearance until the issue closes.
+
+Every outcome, released or refused, produces an **Ed25519-signed, hash-chained decision receipt**. Receipts are kept apart from application logs and are replayable from the sealed input and the certified model (`/v1/receipts/{id}/replay`). Certification and receipt signing use separate keys, and verification needs only public keys.
+
+See [docs/governance/execution-control.md](docs/governance/execution-control.md) for the EU AI Act Art. 12 and 14 and ISO/IEC 42001 mapping and the failure paths. [docs/roadmap/industry-fabrics.md](docs/roadmap/industry-fabrics.md) shows how the same control plane governs a financial-risk platform's model registry and recalibration loop.
 
 ## What the evidence shows, and what it does not
 
@@ -99,7 +112,7 @@ Tests assert that every one of these is detected.
 pip install -e ".[dev]"
 aiqf init-secrets   # generates every credential; nothing ships with a default
 aiqf build          # data → gated models (incl. fairness) → scoring → quality → oversight → evidence → dashboard
-pytest              # 78 tests
+pytest              # 113 tests
 make serve          # API on 127.0.0.1:8000 with the generated hashed keys: /docs · /review · /dashboard
 ```
 
@@ -132,6 +145,7 @@ curl -s localhost:8000/v1/audit/verify  -H "X-API-Key: $(KEY auditor)"
 | API | Hashed keys (`AIQF_API_KEYS_FILE`), expiry, role validation. The service **refuses to start without keys**. Demo keys exist only under an explicit `AIQF_AUTH_MODE=demo` and are reported on `/health` | `tests/test_security.py`; CI checks the container fails closed and rejects `demo-analyst` |
 | Trino | TLS on 8443 with a private CA-signed certificate; bcrypt password file; shared secret between nodes. Plain HTTP is not published | `test_wrong_password_is_rejected`, `test_certificate_from_another_ca_is_refused`, `test_plaintext_http_is_not_exposed` |
 | Data access | Default-deny rules, column masks, restricted demographic attributes, read-only PostgreSQL role | `test_access_denied_outside_role`, `test_evaluation_attributes_are_restricted` |
+| Execution | T=0 gate (certification, authority with scope, policy lock, admissibility) with signed receipts and replay; certification private key never in the image; the API refuses to start without a receipt key | `tests/test_execution_control.py`; CI replays a live receipt from the container |
 | Network | Every published port binds to 127.0.0.1 | `docker-compose.yml` |
 
 Still demo-grade, and listed as gaps in the risk assessment: a single-host secrets directory instead of a secrets manager, a private CA instead of organisational PKI, and API keys instead of SSO/OIDC.
@@ -154,6 +168,7 @@ Details: [`docs/trino-runbook.md`](docs/trino-runbook.md). SQL skills on show (j
 ```
 config/policies.toml          policy-as-code: gate thresholds, DQ tolerances, risk tiers, role permissions
 config/pathways.toml          policy-as-code: resolution pathways, SLAs, closure authority
+config/policy.lock.json       approved hash of the policy files (`aiqf policy lock --by <approver>`)
 src/aiqf/
   scenarios.py                the three industry scenarios and their data contracts
   datagen.py                  synthetic enterprise estate with planted defects
@@ -161,7 +176,8 @@ src/aiqf/
   quality.py                  data quality, anomaly, recurring-defect, degradation vs. distribution-shift, fairness SQL
   ml.py                       training on validated data, release gate, PSI, AUC intervals, model cards, monitoring
   fairness.py                 group fairness metrics with corrected bootstrap intervals and minimum group sizes
-  security.py · bootstrap.py  hashed API keys (fail closed) · generation of every stack credential
+  security.py · bootstrap.py  hashed API keys (fail closed) · generation of every stack credential and signing key
+  control/                    T=0 execution gate: certification, policy lock, signed receipts, replay
   governance/ledger.py        append-only hash-chained audit ledger + approval workflow (SoD)
   governance/evidence.py      per-scenario regulatory evidence packs
   api/app.py                  governed FastAPI service; static/review.html, static/dashboard.html
@@ -189,14 +205,15 @@ Full method, evidence and the disposition of every review finding: **[docs/assur
 
 | Component | Evidence | Status |
 |---|---|---|
-| Lint, unit/API/SQL/fairness/security/governance tests | `pytest` (98) in CI | ✅ |
+| Lint, unit/API/SQL/fairness/security/governance/execution tests | `pytest` (113) in CI | ✅ |
 | Model release gate (performance, calibration, representativeness, fairness) | CI `model-gate` job; fails the pipeline (`pipefail`) | ✅ |
 | Container fails closed without keys; demo keys rejected | CI `e2e` job | ✅ |
 | Playwright browser tests against the container | CI `e2e` job | ✅ |
-| Trino 476 (TLS, auth, coordinator + worker) on **MinIO** RELEASE.2025-04-22T22-12-26Z, built from source | CI `trino-integration` (minio), 14 tests | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544117) |
-| Same suite on **SeaweedFS** 3.80, a different S3 implementation | CI `trino-integration` (seaweedfs) | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544117) |
-| Superset → Trino (SQL Lab, federation, masking, denials) | CI `integrations` (superset) + `scripts/check_superset.py` | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544142) |
-| Airflow DAG run with asserted task outcomes | CI `integrations` (airflow) + `scripts/check_airflow_log.py` | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544142) |
+| Trino 476 (TLS, auth, coordinator + worker) on **MinIO** RELEASE.2025-04-22T22-12-26Z, built from source | CI `trino-integration` (minio), 14 tests | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993616) |
+| Same suite on **SeaweedFS** 3.80, a different S3 implementation | CI `trino-integration` (seaweedfs) | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993616) |
+| Superset → Trino (SQL Lab, federation, masking, denials) | CI `integrations` (superset) + `scripts/check_superset.py` | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993544) |
+| Airflow DAG run with asserted task outcomes | CI `integrations` (airflow) + `scripts/check_airflow_log.py` | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993544) |
+| T=0 execution control (14 failure/valid-path tests; live receipt replay in CI) | `tests/test_execution_control.py`, CI `e2e` | ✅ |
 | Independent full-branch code review | 24 findings, all fixed, with regression tests | ✅ [report](docs/assurance/release-assurance.md) |
 | Mermaid flowcharts in `decision-pathways.md` | generated from policy, not rendered or checked | ⚠️ |
 | Production readiness (scale, HA, backup, SSO, secrets manager, real data) | not in scope | ❌ not established |

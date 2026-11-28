@@ -17,6 +17,7 @@ dependencies = [
   "uvicorn>=0.29",
   "trino>=0.328",
   "bcrypt>=4.1",
+  "cryptography>=42",
 ]
 
 [project.optional-dependencies]

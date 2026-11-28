@@ -52,3 +52,24 @@ packs/
 1. Identity and secrets integration: SSO/OIDC, organisational PKI, a secrets manager.
 2. Pack schema and validation tests: a pack must be testable in CI exactly like the current scenarios.
 3. One real-data pilot per Fabric, under the governance that pack defines, before any claim of fitness for that industry.
+
+## Worked example: the Financial pack beneath an existing financial-risk platform
+
+The owner of this repository also has a companion financial-risk platform. It covers credit, fraud, model governance, capacity and capital analytics, has a model registry and a closed-loop calibration engine, and produces executive reporting over a PostgreSQL data mart. It is a natural *front end* for the Financial Intelligence Fabric. The Fabric does not replace its analytics. It supplies the **governed substrate underneath**:
+
+| Companion-platform capability | Fabric component that governs it |
+|---|---|
+| Data ingest (CSV, REST, direct DB feeds) | Input contracts and data-quality checks on arrival (completeness, validity, uniqueness, referential consistency, volume anomalies). Trino federation over the loan book, defaults, market and fraud tables without copying them |
+| Model registry (PD, LGD, EAD, fraud; champion/challenger; drift indicators) | **Signed certificates** per model version (artifact hash, gate and fairness result, policy, expiry). A champion is only executable while its certificate is valid |
+| Closed-loop calibration engine (automatic recalibration triggers) | **Drift is not degradation.** A distribution shift opens an *investigation*, not a recalibration. A recalibrated model is a *new model version*: it must pass the release gate and be certified before the T=0 gate will release any of its decisions. Automatic triggers therefore become gated proposals, which is what SR 11-7 effective challenge expects |
+| Fraud operations queue | Human-review routing, segregation of duties and receipted approval decisions |
+| Executive / board reporting | The executive brief and roadmap, plus **evidence links**: every reported decision can cite a receipt ID that an examiner can replay |
+| Regulatory frameworks named by the platform (Basel III, IFRS 9, SR 11-7) | Policy-as-code in the pack's `policies.toml` and `pathways.toml` (for example an IFRS 9 stage-transfer review pathway), locked and approved through `aiqf policy lock` |
+| Stress testing and capacity analytics | Out of scope for the Fabric's control plane. Their *outputs* can be gated like any other consequential action, for example a capital-allocation recommendation that needs authorised sign-off |
+
+### Integration contract (proposed)
+
+1. **Certification check before champion promotion.** Before any model-registry promotion, call `GET /v1/execution/status`; a model without a valid certificate cannot become champion.
+2. **Decisions with receipts.** Have the platform's decisioning call the Fabric's scoring endpoint, or embed `aiqf.control.gate`. Then every credit or fraud decision carries a `receipt_id`, and refusals arrive with the failed check.
+3. **Recalibration as a governed proposal.** Route recalibration triggers into the model-risk-review pathway (`config/pathways.toml`) instead of retraining automatically.
+4. **Evidence in board packs.** Board reports cite receipt IDs and chain-verification results, so examiners can replay decisions independently of application logs.

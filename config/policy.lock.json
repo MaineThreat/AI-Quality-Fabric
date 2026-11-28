@@ -1,0 +1,9 @@
+{
+  "files": {
+    "config/policies.toml": "234586c9fe36553c1dd48df18c4b9debbb4f79d72ec55df3053d06a643b50982",
+    "config/pathways.toml": "c4a6708073b6ca4158bb530a68769d3950310593235ba44c7a486dd9a8402085"
+  },
+  "policy_sha256": "208b617e26f11eb6b1e74ac5e836bb7c2cb12d74d0ffcc36d000c9a874fbbf98",
+  "locked_by": "platform-governance (initial lock)",
+  "locked_at": "2026-11-28T01:56:32+00:00"
+}

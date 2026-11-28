@@ -25,6 +25,7 @@ test("reviewer approves a high-risk prediction with a rationale", async () => {
   assert.equal(pred.status, 200);
   const rid = pred.json.results[0].approval_request_id;
   assert.ok(rid, "high-risk healthcare score must open an approval request");
+  assert.match(pred.json.receipt_id, /^rcpt-/, "every released decision carries a receipt");
 
   const page = await browser.newPage();
   await page.goto(BASE + "/review");
@@ -40,7 +41,7 @@ test("reviewer approves a high-risk prediction with a rationale", async () => {
 
   await card.getByRole("textbox").fill("Confirmed: high medication burden and no follow-up booked.");
   await card.getByRole("button", { name: "Approve" }).click();
-  await page.getByText(`${rid} approved by ${KEYS.reviewer.actor}`).waitFor();
+  await page.getByText(new RegExp(`${rid} approved by ${KEYS.reviewer.actor} · receipt rcpt-`)).waitFor();
   assert.equal(await page.locator(`[data-request="${rid}"]`).count(), 0);
 
   const audit = await api("/v1/audit/verify", key("auditor"));
@@ -60,7 +61,7 @@ test("a role without approval rights is blocked in the UI", async () => {
   await card.getByRole("textbox").fill("Auditors must not be able to decide.");
   await card.getByRole("button", { name: "Reject" }).click();
   await page.getByTestId("message").waitFor();
-  assert.match(await page.getByTestId("message").innerText(), /not permitted to 'approve'/);
+  assert.match(await page.getByTestId("message").innerText(), /not permitted to 'approve'/);  // RBAC dependency: 403 before the gate
   assert.equal((await api(`/v1/approvals?scenario=healthcare`, key("reviewer"))).json.some((a) => a.request_id === rid), true,
     "request must still be pending after the denied attempt");
   await page.close();

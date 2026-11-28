@@ -88,6 +88,7 @@ Likelihood (L) and impact (I) are scored 1–5. Inherent rating = L × I before 
 | R2 | Upstream measurement change silently degrades the model | all | 4 | 4 | 16 | Two separate signals: distribution shift (PSI, status *investigate*, `quality.distribution_shift_sql`) and degradation on labelled outcomes with statistical evidence (AUC confidence bound or persistence vs. gate / holdout baseline, `quality.performance_degradation_sql`); a shift alone never declares the model failed | **Medium**: weekly cadence; outcome labels lag, so degradation is evidenced later than a shift | Model risk |
 | R3 | Bad or duplicate source data trains or scores the model | all | 4 | 4 | 16 | `ml.validate_for_training` drops duplicates and out-of-contract rows; lineage counts in the model card; DQ suite | **Low** | Data owner |
 | R12 | Default or shared credentials reach a deployment | all | 3 | 5 | 15 | No defaults exist: `aiqf init-secrets` generates all credentials; API fails closed without keys; demo mode only when explicitly selected and reported on `/health`; CI asserts the container refuses to start without keys and rejects demo keys | **Low** | Platform team |
+| R13 | An action is released without proven authority, certification or policy integrity (logs would only show it afterwards) | all | 3 | 5 | 15 | T=0 execution gate: certification (signed certificate, artifact hash, expiry), authority (role, scope, segregation of duties), policy lock, admissibility with governance-derived runtime constraints; every release and refusal gets a signed, chained, replayable receipt in a separate store ([execution control](execution-control.md)) | **Low**: keys on disk rather than in an HSM/KMS; chain head not externally anchored (G3) | Platform team + Internal audit |
 | R4 | Decision trail altered after the fact | all | 2 | 5 | 10 | Append-only triggers + SHA-256 hash chain; `/v1/audit/verify`; tamper test | **Low**: a privileged DB admin can still rewrite the *entire* chain. See G3 | Internal audit |
 | R5 | Sensitive identifiers exposed to broad audiences | HC, FIN | 3 | 4 | 12 | Trino column masks (hashed IDs, age bands) for `exec_analyst` and `superset`; audit table denied | **Low** | Data protection officer |
 | R6 | Predictions reference records that were purged or corrected upstream | FIN | 3 | 3 | 9 | Federated anti-join control (blocking in Airflow) | **Low** | Data owner |
@@ -129,6 +130,10 @@ The pathways themselves are policy-as-code (`config/pathways.toml`). Their flowc
 | Recommendation accountability | Each decision records whether it followed the recommendation; adoption rate is reported to executives | `followed_recommendation`, dashboard tile |
 | Time-bound resolution | Containment and correction SLAs; overdue decisions re-forecast and flagged | `test_roadmap_schedule_overdue_and_dependencies` |
 | Traceability | `issue.opened`, `issue.decision`, `issue.escalated` events in the hash chain; issues in every evidence pack | `reports/evidence/*.json` → `issue_resolution` |
+
+## 6b. Execution control at T=0
+
+Governance records (ledger, approvals, evidence packs) show what happened. The [execution gate](execution-control.md) decides whether it may happen. Certification, authority, policy integrity and admissibility are proven *before* any prediction, approval or issue decision is released. Every outcome yields an Ed25519-signed, hash-chained decision receipt that replays independently of application logs. Governance decisions are enforced as runtime conditions: for example, "suspend auto-clear" on a model review is applied to every later decision until the issue closes.
 
 ## 7. Known gaps and remediation plan
 

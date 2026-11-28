@@ -26,7 +26,8 @@ def client(platform, tmp_path, monkeypatch):
 
 
 def test_health_and_readiness(client):
-    assert client.get("/health").json() == {"status": "ok", "auth_mode": "keys"}
+    health = client.get("/health").json()
+    assert health["status"] == "ok" and health["auth_mode"] == "keys" and len(health["receipt_signer"]) == 16
     assert client.get("/ready").json()["models"] == ["finance", "healthcare", "manufacturing"]
 
 

@@ -73,3 +73,10 @@ def test_user_selectors_precede_source_selectors_in_resource_groups():
     sel = json.loads((ROOT / "infra/trino/etc/resource-groups.json").read_text())["selectors"]
     ml = next(i for i, s in enumerate(sel) if s.get("user") == "ml_service")
     assert all(ml < i for i, s in enumerate(sel) if "source" in s)
+
+
+def test_policy_lock_matches_the_committed_policy():
+    """Changing a policy needs an explicit, reviewable re-lock (`aiqf policy lock --by <approver>`)."""
+    from aiqf.control import policy_lock
+
+    assert policy_lock.status()["ok"], policy_lock.status()["reason"]

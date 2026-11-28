@@ -41,6 +41,7 @@ class KeyEntry:
     actor: str
     role: str
     expires: date | None = None
+    scenarios: tuple[str, ...] | None = None  # credential scope; None = every scenario
 
 
 def digest(key: str) -> str:
@@ -107,13 +108,17 @@ class KeyStore:
                 exp = date.fromisoformat(e["expires"]) if e.get("expires") else None
             except ValueError as exc:
                 raise ConfigurationError(f"key '{e['key_id']}' has an invalid expiry date") from exc
-            entries[h] = KeyEntry(e["key_id"], e["actor"], e["role"], exp)
+            scope = e.get("scenarios")
+            if scope is not None and (not isinstance(scope, list) or not all(isinstance(x, str) for x in scope)):
+                raise ConfigurationError(f"key '{e['key_id']}' has an invalid 'scenarios' scope")
+            entries[h] = KeyEntry(e["key_id"], e["actor"], e["role"], exp, tuple(scope) if scope is not None else None)
         if not entries:
             raise ConfigurationError(f"{path} contains no API keys")
         return cls(entries, "keys")
 
 
-def create_key(path: Path, actor: str, role: str, roles: set[str], expires: str | None = None) -> tuple[str, dict]:
+def create_key(path: Path, actor: str, role: str, roles: set[str], expires: str | None = None,
+               scenarios: list[str] | None = None) -> tuple[str, dict]:
     """Append a hashed entry to the key file and return (plaintext key, entry). The plaintext is not stored."""
     if role not in roles:
         raise ConfigurationError(f"unknown role '{role}', expected one of {sorted(roles)}")
@@ -123,6 +128,8 @@ def create_key(path: Path, actor: str, role: str, roles: set[str], expires: str 
     if expires:
         date.fromisoformat(expires)
         entry["expires"] = expires
+    if scenarios:
+        entry["scenarios"] = list(scenarios)
     entries.append(entry)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(entries, indent=2))

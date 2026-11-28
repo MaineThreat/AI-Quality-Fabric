@@ -33,6 +33,15 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("serve", help="run the governed model API")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--host", default="127.0.0.1", help="bind address (default loopback; use 0.0.0.0 in a container)")
+    sub.add_parser("certify", help="issue signed certificates for models whose release gate passed")
+    pol = sub.add_parser("policy", help="approve (lock) or check the policy files in force")
+    pol.add_argument("action", choices=["lock", "check"])
+    pol.add_argument("--by", help="approver recorded in the lock (required for lock)")
+    rc = sub.add_parser("receipts", help="verify the decision-receipt chain or replay one receipt")
+    rc.add_argument("action", choices=["verify", "replay", "list"])
+    rc.add_argument("receipt_id", nargs="?")
+    rc.add_argument("--db", default=str(ROOT / "artifacts" / "receipts.db"))
+    rc.add_argument("--public-key", help="receipt signer public key (PEM); default: derived from the local key")
     ini = sub.add_parser("init-secrets", help="generate all stack credentials (idempotent; --force rotates)")
     ini.add_argument("--force", action="store_true")
     k = sub.add_parser("keys", help="manage hashed API keys")
@@ -105,6 +114,56 @@ def main(argv: list[str] | None = None) -> int:
         for p in write_all(data):
             print(f"wrote {p}")
         return 0
+    if a.cmd == "certify":
+        from aiqf.governance.ledger import Ledger
+        from aiqf.pipeline import step_certify
+
+        cards = {p.parent.name: json.loads(p.read_text()) for p in sorted(models.glob("*/model_card.json"))}
+        ledger = Ledger(ledger_path)
+        for key, doc in step_certify(cards, models, ledger).items():
+            print(f"{key:<14} " + (f"certified {doc['certificate']['certificate_id']} until "
+                                   f"{doc['certificate']['expires_at']}" if doc else "NOT certified (gate failed)"))
+        ledger.close()
+        return 0
+    if a.cmd == "policy":
+        from aiqf.control import policy_lock
+
+        if a.action == "lock":
+            if not a.by:
+                print("--by <approver> is required: a policy lock is an approval", file=sys.stderr)
+                return 2
+            doc = policy_lock.write_lock(a.by)
+            print(f"locked {', '.join(doc['files'])} as {doc['policy_sha256'][:16]} by {a.by}")
+            return 0
+        st = policy_lock.status()
+        print(st["reason"])
+        return 0 if st["ok"] else 1
+    if a.cmd == "receipts":
+        import os
+
+        from aiqf.control.gate import replay
+        from aiqf.control.receipts import ReceiptStore
+        from aiqf.control.signing import Signer, load_public
+
+        key = Path(os.getenv("AIQF_RECEIPT_KEY", ROOT / "secrets" / "signing" / "receipts_ed25519.pem"))
+        signer = Signer.load(key) if key.exists() else Signer.generate()
+        public = load_public(a.public_key) if a.public_key else signer.public
+        store = ReceiptStore(a.db, signer)
+        if a.action == "verify":
+            res = store.verify_chain(public)
+            print(json.dumps(res, indent=2))
+            return 0 if res["valid"] else 1
+        if a.action == "list":
+            for r in store.list(50):
+                print(f"{r['receipt_id']}  {r['ended_at']}  {r['action']:<16} {r['outcome']:<9} "
+                      f"{r.get('scenario') or '-':<14} {r['operator']['actor']}")
+            return 0
+        if not a.receipt_id:
+            print("receipt_id required", file=sys.stderr)
+            return 2
+        res = replay(store, a.receipt_id, models, public)
+        print(json.dumps(res, indent=2))
+        return 0 if res["replay_verified"] else 1
     if a.cmd == "init-secrets":
         from aiqf.bootstrap import init_secrets
 
