@@ -197,7 +197,7 @@ docs/                         architecture, governance & risk assessment, Trino 
 
 ## Next phase
 
-Release 0.1 review first ([release notes](docs/release/RELEASE_NOTES_v0.1.0.md)). Proposed next, **not authorised for implementation**: 0.2 governed agent harness → 0.3 intelligence investigation layer → 0.4 proactive intelligence ([proposal + architecture impact assessment](docs/roadmap/0.2-governed-agents-impact-assessment.md)), within the industry-configurable Fabric ([design note](docs/roadmap/industry-fabrics.md)).
+Release assurance comes first ([report](docs/assurance/release-assurance.md)). After that, the industry-configurable Fabric: one core with industry packs ([design note](docs/roadmap/industry-fabrics.md)).
 
 ## Verification status
 
