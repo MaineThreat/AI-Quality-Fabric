@@ -47,10 +47,12 @@ if (mode === "ui") {
 
   await page.goto(BASE + "/review");
   await page.getByLabel("API key").fill(key("reviewer"));
+  await page.getByLabel("Scenario").selectOption("healthcare");
   await page.getByRole("button", { name: "Load pending" }).click();
   await page.locator(`[data-request="${ok.json.results[0].approval_request_id}"]`).waitFor();
   await page.getByRole("button", { name: "Load open issues" }).click();
   await page.locator("[data-issue]").first().waitFor();
+  await page.evaluate(() => window.scrollTo(0, 0));
   await shot(page, "02-governance-review-console.png", "Human review console: pending high-risk decision and pathway decisions", `${BASE}/review`);
 
   await page.goto(BASE + "/verification");

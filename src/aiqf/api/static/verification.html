@@ -69,7 +69,7 @@ async function load() {
       Object.entries(st.certification).map(([k, c]) => `<tr><td>${esc(k)}</td><td>${badge(c.passed, "certified", "blocked")}</td><td class="muted">${esc(c.detail)}<br><span class="mono">${esc(c.certificate_id || "")}</span></td><td>${(st.runtime_constraints[k] || []).map((x) => esc(x.type)).join(", ") || "<span class=muted>none</span>"}</td></tr>`).join("")
     }</tbody></table><p>Policy lock: ${badge(st.policy_lock.passed, "in force", "drift")} <span class="muted">${esc(st.policy_lock.detail)}</span></p>`;
     const rs = await api("/v1/receipts?limit=25");
-    $("receipts").innerHTML = rs.map((r) => `<tr class="pick" data-id="${esc(r.receipt_id)}"><td>${badge(r.outcome === "released", "released", r.outcome)}</td><td>${esc(r.action)}</td><td>${esc(r.scenario || "-")}</td><td>${esc(r.operator?.actor)}</td><td class="mono when">${esc((r.ended_at || "").slice(0, 19).replace("T", " "))}</td></tr>`).join("");
+    $("receipts").innerHTML = rs.map((r) => `<tr class="pick" data-id="${esc(r.receipt_id)}"><td>${badge(r.outcome === "released", "released", r.outcome)}</td><td>${esc(r.action)}</td><td>${esc(r.scenario || "-")}</td><td>${esc(r.operator?.actor)}</td><td class="mono when" title="${esc(r.ended_at)}">${esc((r.ended_at || "").slice(5, 19).replace("T", " "))}</td></tr>`).join("");
   } catch (e) { fail(e); }
 }
 async function show(id) {
@@ -84,7 +84,7 @@ async function show(id) {
       scores_match: "scores reproduce exactly", decisions_match: "routing decisions reproduce", replay_verified: "evidence replay verified" };
     const replayRows = Object.entries(rep).filter(([, v]) => typeof v === "boolean").map(([k, v]) => `<tr><td>${badge(k === "revoked" ? !v : v, k === "revoked" ? "not revoked" : "yes", k === "revoked" ? "revoked" : "no")}</td><td colspan="2">${esc(LABEL[k] || k.replaceAll("_", " "))}</td></tr>`).join("");
     $("detail").innerHTML = `<p>${badge(r.outcome === "released", "RELEASED", r.outcome.toUpperCase())} <b>${esc(r.action)}</b> · ${esc(r.scenario || "-")}</p>
-      <dl><dt>Receipt</dt><dd class="mono">${esc(r.receipt_id)}</dd><dt>Operator</dt><dd>${esc(r.operator?.actor)} (${esc(r.operator?.role)}, key ${esc(r.operator?.key_id)})</dd>
+      <dl><dt>Receipt</dt><dd class="mono">${esc(r.receipt_id)}</dd><dt>Operator</dt><dd>${esc(r.operator?.actor)} (${esc(r.operator?.role)}${r.operator?.key_id ? ", key " + esc(r.operator.key_id) : ", operator CLI - no API key"})</dd>
       <dt>Signer key</dt><dd class="mono">${esc(r.signer_key_id)}</dd><dt>Receipt hash</dt><dd class="mono">${esc(r.receipt_hash)}</dd><dt>Previous</dt><dd class="mono">${esc(r.prev_hash)}</dd></dl>
       <h2>Gate checks</h2><table aria-label="Gate checks"><tbody>${checks}</tbody></table>
       <h2>Independent replay</h2><table aria-label="Replay"><tbody>${replayRows}</tbody></table>`;
