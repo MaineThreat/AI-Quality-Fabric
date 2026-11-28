@@ -230,13 +230,12 @@ def pathway(key: str, pw: dict, phases: dict) -> str:
     opts = [[(wrap(o["label"], 33), dest(o)) for o in st["options"]] for st in stages]
     hopt = lambda lab, de: (len(lab) + len(de)) * 14 + 22  # noqa: E731
     hmax = max(sum(hopt(*o) for o in col) + 8 * (len(col) - 1) for col in opts)
-    width = 40 + len(stages) * colw + (len(stages) - 1) * gap
+    width = max(1000, 40 + len(stages) * colw + (len(stages) - 1) * gap)  # room for the subtitle on any font
     top = 108 + stage_h + 14
     height = top + hmax + 30
-    s = Svg(width, height, f"Resolution pathway: {pw['title']}")
+    s = Svg(width, height, f"Resolution pathway: {pw['title']} (generated from config/pathways.toml)")
     s.text(20, 34, pw["title"], "t")
-    s.text(20, 56, f"Opened for: {pw['finding']}  ·  scenarios: {', '.join(pw['scenarios'])}  ·  generated from "
-                   "config/pathways.toml", "st")
+    s.text(20, 56, f"Opened for: {pw['finding']}  ·  scenarios: {', '.join(pw['scenarios'])}", "st")
     for i, st in enumerate(stages):
         x = 20 + i * (colw + gap)
         col = PHASE_COLOR[st["phase"]]

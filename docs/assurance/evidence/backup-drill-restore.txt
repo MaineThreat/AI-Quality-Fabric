@@ -1,0 +1,30 @@
+$ curl -X POST /v1/receipts/rcpt-ef6601bdecf643eb/revoke      # made AFTER the backup was taken
+{
+  "revoked_receipt_id": "rcpt-ef6601bdecf643eb",
+  "receipt_id": "rcpt-fcc86ff5ed544c3e"
+}
+
+$ docker compose stop api && aiqf backup restore bkp-20261128T044439-365176 --by ops.oncall
+{
+  "restored": "bkp-20261128T044439-365176",
+  "recovery_receipt_id": "rcpt-ffd2830d112a443b",
+  "rto_seconds": 0.01,
+  "inv1_monotonic_security_state": true,
+  "receipt_revocations_carried_forward": [
+    {
+      "target": "rcpt-ef6601bdecf643eb",
+      "receipt_id": "rcpt-2883f69ddd70494a",
+      "from": "rcpt-fcc86ff5ed544c3e"
+    }
+  ],
+  "certificate_revocations_merged": [],
+  "receipts_after_backup_point": 1,
+  "valid": true
+}
+
+$ curl /v1/receipts/verify      # after restore
+{
+  "valid": true,
+  "receipts": 4,
+  "still_revoked": true
+}

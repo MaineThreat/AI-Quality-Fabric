@@ -1,0 +1,36 @@
+$ aiqf backup create --out state/backups --receipts-db state/receipts.db
+{
+  "path": "state/backups/bkp-20261128T044439-365176",
+  "format": "aiqf-backup/2",
+  "backup_id": "bkp-20261128T044439-365176",
+  "created_at": "2026-11-28T04:44:39.271+00:00",
+  "duration_ms": 16.2,
+  "ledger": {
+    "valid": true,
+    "events": 72,
+    "head_hash": "6a50bf0ec658b8f86f8bf0828e9d0c4ac3bfd7898ebf3249af609979d7aab501"
+  },
+  "receipts": {
+    "valid": true,
+    "receipts": 2,
+    "head_hash": "80ea26fbcf1e8abe8b6ef69e0bf3ff2e6d7fc56275c62dc0a72306d05d65bca7"
+  }
+}
+
+$ aiqf backup verify bkp-20261128T044439-365176      # independent anchor: secrets/trust/receipt_keyring.json
+{
+  "valid": true,
+  "backup_id": "bkp-20261128T044439-365176",
+  "receipts": 2,
+  "integrity": {
+    "ok": true,
+    "problems": []
+  },
+  "authenticity": {
+    "ok": true,
+    "problems": [],
+    "trust_anchor_keys": [
+      "c186f5ce90f4a869"
+    ]
+  }
+}
