@@ -809,7 +809,8 @@ def write_outputs(rm: dict, reports_dir: Path) -> dict[str, Path]:
 
 # =========================================================================== documentation (generated from policy)
 def pathways_markdown() -> str:
-    """Mermaid flowcharts of every pathway, generated from config/pathways.toml (kept in sync by tests)."""
+    """Every pathway as a rendered SVG (scripts/render_diagrams.py) plus its Mermaid source, generated from
+    config/pathways.toml (kept in sync by tests and the CI drift check)."""
     cfg = config()
     sla = cfg["sla"]
     out = [
@@ -843,8 +844,10 @@ def pathways_markdown() -> str:
     ]
     labels = cfg["phases"]["labels"]
     terminal = {"resolved": "RESOLVED", "accepted_risk": "ACCEPTED", "escalate": "ESCALATE"}
-    for pw in cfg["pathways"].values():
+    for key, pw in cfg["pathways"].items():
         out += [f"## {pw['title']}", "", f"Finding: `{pw['finding']}` · Scenarios: {', '.join(pw['scenarios'])}", "",
+                f"![{pw['title']}](../img/pathways/{key}.svg)", "",
+                "<details><summary>Mermaid source (same graph)</summary>", "",
                 "```mermaid", "flowchart LR"]
         for st in pw["stages"]:
             owner = "closure authority" if st["owner"] == "@authority" else st["owner"]
@@ -860,7 +863,7 @@ def pathways_markdown() -> str:
             out.append('  ACCEPTED(["Residual risk accepted"])')
         if "escalate" in nexts:
             out.append('  ESCALATE{{"Escalate: severity → critical, authority raised"}}')
-        out += ["```", ""]
+        out += ["```", "", "</details>", ""]
         out += ["| Stage | Phase | Owner | Days | Decision | Options → next |", "|---|---|---|---|---|---|"]
         for st in pw["stages"]:
             opts = "<br>".join(f"`{o['id']}` → {o['next']}" for o in st["options"])

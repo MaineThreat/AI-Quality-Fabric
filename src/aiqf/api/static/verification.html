@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Execution Verification</title>
+<style>
+:root { color-scheme: light; --page:#f6f7f9; --surface:#fff; --ink:#191919; --ink-2:#5f6368; --line:#e7e7e7; --accent:#257de0; --good:#006c10; --bad:#c62f30; --good-bg:#e9f5ea; --bad-bg:#fbeaea; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { color-scheme: dark; --page:#0b0b0b; --surface:#191919; --ink:#efefef; --ink-2:#9c9c9c; --line:#303030; --accent:#338ced; --good:#53c556; --bad:#eb6263; --good-bg:#132a14; --bad-bg:#2f1414; } }
+:root[data-theme="dark"] { color-scheme: dark; --page:#0b0b0b; --surface:#191919; --ink:#efefef; --ink-2:#9c9c9c; --line:#303030; --accent:#338ced; --good:#53c556; --bad:#eb6263; --good-bg:#132a14; --bad-bg:#2f1414; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--page); color:var(--ink); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 16px; }
+h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 16px; margin: 24px 0 8px; }
+.sub { color: var(--ink-2); margin: 0 0 16px; }
+.bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:16px; }
+input, button { font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+button { cursor:pointer; } button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+.card { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:14px; margin-bottom:12px; overflow-x:auto; }
+table { border-collapse: collapse; width: 100%; } th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; color: var(--ink-2); font-weight: 600; }
+.badge { display:inline-block; font-size:12px; font-weight:600; border-radius:999px; padding:1px 9px; }
+.ok { color: var(--good); background: var(--good-bg); } .no { color: var(--bad); background: var(--bad-bg); }
+.mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; word-break: break-all; }
+.muted { color: var(--ink-2); }
+tr.pick { cursor: pointer; } tr.pick:hover, tr.sel { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.grid { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap:12px; }
+@media (max-width: 760px) { .grid { grid-template-columns: minmax(0,1fr); } }
+dl { display:grid; grid-template-columns: max-content minmax(0,1fr); gap: 4px 12px; margin: 0; } dt { color: var(--ink-2); } dd { margin:0; }
+.msg { padding:8px 12px; border-radius:6px; margin-bottom:12px; border:1px solid var(--line); color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Execution verification</h1>
+  <p class="sub">What the T=0 gate decided, why, and whether the evidence still verifies. Read-only; requires an auditor credential. No data is embedded in this page.</p>
+  <div class="bar">
+    <label>API key <input id="key" type="password" autocomplete="off" aria-label="API key" size="24"></label>
+    <button id="load" class="primary">Load</button>
+    <button id="verify">Verify receipt chain</button>
+  </div>
+  <div id="msg" role="status"></div>
+  <div id="chain"></div>
+  <h2>Execution gate status</h2>
+  <div class="card" id="status"><p class="muted">Not loaded.</p></div>
+  <h2>Decision receipts</h2>
+  <div class="grid">
+    <div class="card"><table aria-label="Receipts"><thead><tr><th>Outcome</th><th>Action</th><th>Scenario</th><th>Operator</th><th>Time (UTC)</th></tr></thead><tbody id="receipts"></tbody></table></div>
+    <div class="card" id="detail"><p class="muted">Select a receipt.</p></div>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const badge = (ok, yes, no) => `<span class="badge ${ok ? "ok" : "no"}">${esc(ok ? yes : no)}</span>`;
+async function api(path) {
+  const r = await fetch(path, { headers: { "X-API-Key": $("key").value } });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`${r.status}: ${typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)}`);
+  return body;
+}
+const fail = (e) => { $("msg").innerHTML = `<div class="msg">${esc(e.message)}</div>`; };
+async function load() {
+  $("msg").innerHTML = "";
+  try {
+    const st = await api("/v1/execution/status");
+    $("status").innerHTML = `<table><thead><tr><th>Scenario</th><th>Certification</th><th>Detail</th><th>Runtime constraints</th></tr></thead><tbody>${
+      Object.entries(st.certification).map(([k, c]) => `<tr><td>${esc(k)}</td><td>${badge(c.passed, "certified", "blocked")}</td><td class="muted">${esc(c.detail)}<br><span class="mono">${esc(c.certificate_id || "")}</span></td><td>${(st.runtime_constraints[k] || []).map((x) => esc(x.type)).join(", ") || "<span class=muted>none</span>"}</td></tr>`).join("")
+    }</tbody></table><p>Policy lock: ${badge(st.policy_lock.passed, "in force", "drift")} <span class="muted">${esc(st.policy_lock.detail)}</span></p>`;
+    const rs = await api("/v1/receipts?limit=25");
+    $("receipts").innerHTML = rs.map((r) => `<tr class="pick" data-id="${esc(r.receipt_id)}"><td>${badge(r.outcome === "released", "released", r.outcome)}</td><td>${esc(r.action)}</td><td>${esc(r.scenario || "-")}</td><td>${esc(r.operator?.actor)}</td><td class="mono">${esc((r.ended_at || "").slice(0, 19).replace("T", " "))}</td></tr>`).join("");
+  } catch (e) { fail(e); }
+}
+async function show(id) {
+  document.querySelectorAll("tr.sel").forEach((t) => t.classList.remove("sel"));
+  document.querySelector(`tr[data-id="${CSS.escape(id)}"]`)?.classList.add("sel");
+  try {
+    const [r, rep] = await Promise.all([api(`/v1/receipts/${encodeURIComponent(id)}`), api(`/v1/receipts/${encodeURIComponent(id)}/replay`)]);
+    const checks = (r.checks || []).map((c) => `<tr><td>${badge(c.passed, "pass", "fail")}</td><td>${esc(c.gate)}</td><td class="muted">${esc(c.detail)}</td></tr>`).join("");
+    const replayRows = Object.entries(rep).filter(([, v]) => typeof v === "boolean").map(([k, v]) => `<tr><td>${badge(k === "revoked" ? !v : v, k === "revoked" ? "not revoked" : "yes", k === "revoked" ? "revoked" : "no")}</td><td colspan="2">${esc(k.replaceAll("_", " "))}</td></tr>`).join("");
+    $("detail").innerHTML = `<p>${badge(r.outcome === "released", "RELEASED", r.outcome.toUpperCase())} <b>${esc(r.action)}</b> · ${esc(r.scenario || "-")}</p>
+      <dl><dt>Receipt</dt><dd class="mono">${esc(r.receipt_id)}</dd><dt>Operator</dt><dd>${esc(r.operator?.actor)} (${esc(r.operator?.role)}, key ${esc(r.operator?.key_id)})</dd>
+      <dt>Signer key</dt><dd class="mono">${esc(r.signer_key_id)}</dd><dt>Receipt hash</dt><dd class="mono">${esc(r.receipt_hash)}</dd><dt>Previous</dt><dd class="mono">${esc(r.prev_hash)}</dd></dl>
+      <h2>Gate checks</h2><table aria-label="Gate checks"><tbody>${checks}</tbody></table>
+      <h2>Independent replay</h2><table aria-label="Replay"><tbody>${replayRows}</tbody></table>`;
+  } catch (e) { fail(e); }
+}
+$("receipts").addEventListener("click", (ev) => { const tr = ev.target.closest("tr[data-id]"); if (tr) show(tr.dataset.id); });
+$("load").addEventListener("click", load);
+$("verify").addEventListener("click", async () => {
+  try {
+    const v = await api("/v1/receipts/verify");
+    $("chain").innerHTML = `<div class="card" data-testid="chain">${badge(v.valid, "receipt chain verified", "chain BROKEN")} <b>${esc(v.receipts)}</b> receipts · signed by ${esc(Object.keys(v.signed_by || {}).length)} key(s) · ${esc(Object.keys(v.revoked_receipts || {}).length)} revoked<br><span class="muted">head</span> <span class="mono">${esc(v.head_hash || v.broken_at)}</span></div>`;
+  } catch (e) { fail(e); }
+});
+</script>
+</body>
+</html>

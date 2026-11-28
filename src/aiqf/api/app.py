@@ -559,6 +559,10 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     def review_console():
         return (STATIC / "review.html").read_text()
 
+    @app.get("/verification", response_class=HTMLResponse, include_in_schema=False)
+    def verification_console():
+        return (STATIC / "verification.html").read_text()  # shell only; data needs an auditor credential
+
     @app.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
     def dashboard():
         # The page shell only: no data is embedded. It asks for a key and calls /v1/dashboard/kpis.

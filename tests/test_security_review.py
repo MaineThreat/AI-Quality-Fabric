@@ -12,7 +12,8 @@ from conftest import write_keyfile
 from fastapi.routing import APIRoute
 from test_execution_control import HIGH, KEYS, LOW, H, client_for
 
-PUBLIC = {"/health", "/ready", "/review", "/dashboard", "/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+PUBLIC = {"/health", "/ready", "/review", "/dashboard", "/verification", "/openapi.json", "/docs",
+          "/docs/oauth2-redirect", "/redoc"}
 REVIEW = {"decision": "approved", "rationale": "Clinician confirmed the risk drivers."}
 
 
@@ -154,7 +155,7 @@ def test_oversized_request_is_rejected_before_parsing(sec):
 
 def test_security_headers(sec):
     c, _, _ = sec
-    for path in ("/review", "/dashboard"):
+    for path in ("/review", "/dashboard", "/verification"):
         h = c.get(path).headers
         assert "frame-ancestors 'none'" in h["content-security-policy"]
         assert h["x-content-type-options"] == "nosniff" and h["x-frame-options"] == "DENY"

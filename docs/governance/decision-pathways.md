@@ -19,6 +19,10 @@ Closure sign-off must come from someone other than the person who made the prece
 
 Finding: `recurring_defect` · Scenarios: manufacturing
 
+![Supplier corrective action (8D / CAPA)](../img/pathways/supplier_capa.svg)
+
+<details><summary>Mermaid source (same graph)</summary>
+
 ```mermaid
 flowchart LR
   contain["Contain: Containment (8D D3)<br/><i>Supplier Quality Engineer · 2d</i>"]
@@ -42,6 +46,8 @@ flowchart LR
   ESCALATE{{"Escalate: severity → critical, authority raised"}}
 ```
 
+</details>
+
 | Stage | Phase | Owner | Days | Decision | Options → next |
 |---|---|---|---|---|---|
 | Containment (8D D3) | Contain | Supplier Quality Engineer | 2 | Which containment level should apply to incoming lots from this supplier? | `full_containment` → root_cause<br>`tightened` → root_cause |
@@ -53,6 +59,10 @@ flowchart LR
 ## Clinical quality review (root cause analysis)
 
 Finding: `recurring_defect` · Scenarios: healthcare
+
+![Clinical quality review (root cause analysis)](../img/pathways/clinical_quality_review.svg)
+
+<details><summary>Mermaid source (same graph)</summary>
 
 ```mermaid
 flowchart LR
@@ -76,6 +86,8 @@ flowchart LR
   ESCALATE{{"Escalate: severity → critical, authority raised"}}
 ```
 
+</details>
+
 | Stage | Phase | Owner | Days | Decision | Options → next |
 |---|---|---|---|---|---|
 | Safety huddle + interim measures | Contain | Facility Quality Lead | 2 | Which interim measure should apply at this facility? | `full_containment` → rca<br>`tightened` → rca |
@@ -87,6 +99,10 @@ flowchart LR
 ## Merchant risk review
 
 Finding: `recurring_defect` · Scenarios: finance
+
+![Merchant risk review](../img/pathways/merchant_risk_review.svg)
+
+<details><summary>Mermaid source (same graph)</summary>
 
 ```mermaid
 flowchart LR
@@ -109,6 +125,8 @@ flowchart LR
   ACCEPTED(["Residual risk accepted"])
 ```
 
+</details>
+
 | Stage | Phase | Owner | Days | Decision | Options → next |
 |---|---|---|---|---|---|
 | Interim restriction | Contain | Fraud Operations | 1 | Which interim restriction should apply to this merchant? | `full_containment` → investigate<br>`tightened` → investigate |
@@ -120,6 +138,10 @@ flowchart LR
 ## Model risk review (SR 11-7 effective challenge)
 
 Finding: `model_deterioration` · Scenarios: healthcare, finance, manufacturing
+
+![Model risk review (SR 11-7 effective challenge)](../img/pathways/model_risk_review.svg)
+
+<details><summary>Mermaid source (same graph)</summary>
 
 ```mermaid
 flowchart LR
@@ -143,6 +165,8 @@ flowchart LR
   ACCEPTED(["Residual risk accepted"])
 ```
 
+</details>
+
 | Stage | Phase | Owner | Days | Decision | Options → next |
 |---|---|---|---|---|---|
 | Interim model controls | Contain | Model Owner | 1 | Which interim control should apply while the model is under review? | `route_all_to_review` → diagnose<br>`raise_threshold` → diagnose |
@@ -154,6 +178,10 @@ flowchart LR
 ## Data distribution shift investigation
 
 Finding: `input_drift` · Scenarios: healthcare, finance, manufacturing
+
+![Data distribution shift investigation](../img/pathways/data_change_reconciliation.svg)
+
+<details><summary>Mermaid source (same graph)</summary>
 
 ```mermaid
 flowchart LR
@@ -169,6 +197,8 @@ flowchart LR
   RESOLVED(["Resolved"])
 ```
 
+</details>
+
 | Stage | Phase | Owner | Days | Decision | Options → next |
 |---|---|---|---|---|---|
 | Investigate the shift; hold automated retraining | Contain | Data Owner | 1 | Hold automated retraining on the shifted feature while the shift is investigated? | `freeze` → reconcile |
@@ -179,6 +209,10 @@ flowchart LR
 ## Data integrity remediation
 
 Finding: `data_integrity` · Scenarios: healthcare, finance, manufacturing
+
+![Data integrity remediation](../img/pathways/data_integrity_remediation.svg)
+
+<details><summary>Mermaid source (same graph)</summary>
 
 ```mermaid
 flowchart LR
@@ -195,6 +229,8 @@ flowchart LR
   RESOLVED(["Resolved"])
 ```
 
+</details>
+
 | Stage | Phase | Owner | Days | Decision | Options → next |
 |---|---|---|---|---|---|
 | Block downstream use of affected records | Contain | Data Owner | 1 | Block downstream reporting on the affected records? | `block` → reconcile |
@@ -205,6 +241,10 @@ flowchart LR
 ## Ingestion incident triage
 
 Finding: `ingestion_anomaly` · Scenarios: healthcare, finance, manufacturing
+
+![Ingestion incident triage](../img/pathways/ingestion_incident.svg)
+
+<details><summary>Mermaid source (same graph)</summary>
 
 ```mermaid
 flowchart LR
@@ -218,6 +258,8 @@ flowchart LR
   RESOLVED(["Resolved"])
 ```
 
+</details>
+
 | Stage | Phase | Owner | Days | Decision | Options → next |
 |---|---|---|---|---|---|
 | Triage volume anomaly | Contain | Data Platform | 2 | Is the spike a replayed or duplicated batch? | `replay` → correct<br>`genuine` → signoff |
@@ -227,6 +269,10 @@ flowchart LR
 ## Fairness review (group disparity)
 
 Finding: `fairness_disparity` · Scenarios: healthcare, finance, manufacturing
+
+![Fairness review (group disparity)](../img/pathways/fairness_review.svg)
+
+<details><summary>Mermaid source (same graph)</summary>
 
 ```mermaid
 flowchart LR
@@ -251,6 +297,8 @@ flowchart LR
   ACCEPTED(["Residual risk accepted"])
   ESCALATE{{"Escalate: severity → critical, authority raised"}}
 ```
+
+</details>
 
 | Stage | Phase | Owner | Days | Decision | Options → next |
 |---|---|---|---|---|---|

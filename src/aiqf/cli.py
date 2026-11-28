@@ -36,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     j.add_argument("xml")
     j.add_argument("--run-id", required=True)
     sub.add_parser("render-sql", help="regenerate PostgreSQL init + Trino lake DDL from code and data")
+    sub.add_parser("render-diagrams", help="regenerate docs/architecture.svg and the pathway diagrams")
     s = sub.add_parser("serve", help="run the governed model API")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--host", default="127.0.0.1", help="bind address (default loopback; use 0.0.0.0 in a container)")
@@ -131,6 +132,12 @@ def main(argv: list[str] | None = None) -> int:
         df = junit_to_frame(a.xml, a.run_id)
         write_parquet(pd.DataFrame(df), data / "lake" / "test_results", f"{a.run_id}.parquet")
         print(f"ingested {len(df)} test results as {a.run_id}")
+        return 0
+    if a.cmd == "render-diagrams":
+        from aiqf.diagrams import main as render
+
+        for p in render():
+            print(f"wrote {p}")
         return 0
     if a.cmd == "render-sql":
         from aiqf.infra import write_all

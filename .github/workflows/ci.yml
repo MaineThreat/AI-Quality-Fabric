@@ -56,6 +56,8 @@ jobs:
         run: aiqf policy check
       - name: Infra DDL drift check
         run: aiqf render-sql && git diff --exit-code -- infra/postgres sql/trino docs/governance/decision-pathways.md
+      - name: Generated diagrams match the code and config/pathways.toml
+        run: aiqf render-diagrams && git diff --exit-code -- docs/architecture.svg docs/img/pathways
       - uses: actions/upload-artifact@v4
         with:
           name: governance-evidence
@@ -128,8 +130,11 @@ jobs:
         with: { node-version: "22" }
       - working-directory: e2e
         run: npm install && npx playwright install --with-deps chromium && npm test
+      - name: Visual check - no text overflows any card or panel in the generated diagrams
+        working-directory: e2e
+        run: node visual_check.mjs ../diagram-renders ../docs/architecture.svg ../docs/img/pathways/*.svg
       - if: always()
         run: docker logs api
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: e2e-results, path: e2e/e2e-junit.xml }
+        with: { name: e2e-results, path: "e2e/e2e-junit.xml\ndiagram-renders/" }
