@@ -16,3 +16,4 @@ e2e/e2e-junit.xml
 secrets/
 backups/
 state/
+reports/executive_kpis.json

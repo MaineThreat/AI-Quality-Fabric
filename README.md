@@ -25,10 +25,12 @@ The platform is demonstrated in three regulated domains:
 | **Tested ML API with CI/CD** | `src/aiqf/api/` (FastAPI); `.github/workflows/` | lint → tests → **model release gate (incl. fairness)** → container + Playwright → Trino on MinIO and SeaweedFS → Superset / Airflow |
 | **Enterprise AI architecture diagram** | [`docs/architecture.svg`](docs/architecture.svg) | Every box maps to code in this repo |
 | **AI governance & risk assessment** | [`docs/governance/ai-risk-assessment.md`](docs/governance/ai-risk-assessment.md), [`fairness-evaluation.md`](docs/governance/fairness-evaluation.md) | NIST AI RMF structure; risk register with controls linked to code and tests; fairness method and limits; honest gaps |
-| **Executive dashboard** | `reports/executive_dashboard.html`, served at `/dashboard` | Outcomes, risks and controls computed by SQL over the federated catalogs |
+| **Executive dashboard** | `/dashboard` (data fetched with a credential) · offline copy `reports/executive_dashboard.html` | Outcomes, risks and controls computed by SQL over the federated catalogs |
 | **Decision pathways & implementation roadmaps** | `config/pathways.toml` (policy), `src/aiqf/resolution.py`, `reports/executive_brief.md`, `/v1/issues`, `/v1/roadmap` | Every finding becomes a governed issue with a determined pathway, closure authority, SLAs, recommended decisions with evidence, and a dated contain → correct → prevent → assure roadmap ([pathway flowcharts](docs/governance/decision-pathways.md)) |
 
 ![Executive dashboard](docs/img/executive_dashboard.png)
+
+<sub>Top of [release screenshot 01](docs/img/release-0.1/01-executive-dashboard.png), captured from the running deployment (see its [manifest](docs/img/release-0.1/MANIFEST.json)).</sub>
 
 ## From finding to resolution: decision pathways and roadmaps
 

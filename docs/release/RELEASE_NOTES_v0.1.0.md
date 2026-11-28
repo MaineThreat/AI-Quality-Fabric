@@ -199,3 +199,33 @@ All green on `8bc7554` (the last code change before these notes; later commits a
 | integrations | Superset check · Airflow DAG with asserted task outcomes | [46109013891](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46109013891) |
 
 One earlier red (`c15eab8`, ci): the new diagram visual check caught a pathway subtitle overflowing on the runner's fonts; fixed in `8bc7554`.
+
+## 11. Release evidence (immutable record)
+
+The evidence below is fixed in git at the tagged commit. Its hashes are recorded here, so any later change is
+detectable.
+
+| Artifact | SHA-256 |
+|---|---|
+| `docs/img/release-0.1/MANIFEST.json` (lists the SHA-256 of each of the 8 screenshots; source commit `c15eab8`) | `5386fb8c556f740b372c0eb00170abbd2076d11d99963cd7cbcbec00804dba4e` |
+| `docs/assurance/evidence/backup-drill-backup.txt` | `35875ac724237bab617800e1976eaab7460dae974d35dfab29c9d9511b9e7438` |
+| `docs/assurance/evidence/backup-drill-restore.txt` | `503445eae89602513a96b709e5f408e99bab5e9bd286653e86a4d14f3b233015` |
+
+GitHub Actions artifacts (JUnit, coverage, Trino evidence, Superset and Airflow outputs) **expire after 90 days**,
+so they are not immutable. At tagging they are downloaded from the release-check runs on `main` and attached to the
+GitHub Release, together with the files above.
+
+## 12. Release procedure (owner-approved steps; nothing here is automated)
+
+1. Review PR #1. Its scope is Release 0.1 only. The 0.2 proposal lives on branch
+   `claude/0.2-planning-governed-agents`, for a separate documentation PR after the merge.
+2. Confirm every required check is green on the PR's final head commit.
+3. The owner approves and merges.
+4. Run the release checks against the resulting `main` commit: ci, trino-integration, integrations.
+5. Tag `v0.1.0` on **that exact commit**, create the GitHub Release, and attach the evidence files and the CI
+   artifacts from step 4.
+6. Verify the evidence after tagging:
+
+   ```bash
+   cd docs/img/release-0.1 && python3 -c "import json;[print(i['sha256']+'  '+i['file']) for i in json.load(open('MANIFEST.json'))['images']]" | sha256sum -c
+   ```

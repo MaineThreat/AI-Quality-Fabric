@@ -31,4 +31,4 @@ Suggested datasets (SQL Lab, then save as a dataset):
 | 30-day milestones with owners (federated) | query 6 in `sql/trino/02_showcase_queries.sql` |
 | Test health | `SELECT run_id, suite, status, count(*) n FROM lake.quality.test_results GROUP BY 1,2,3` |
 
-The static executive dashboard (`reports/executive_dashboard.html`) is computed with the same SQL, so the two views reconcile.
+The executive dashboard (`/dashboard`, and its offline copy `reports/executive_dashboard.html`) is computed with the same SQL, so the two views reconcile.
