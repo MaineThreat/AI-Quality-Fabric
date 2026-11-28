@@ -14,8 +14,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import write_keyfile
-from test_execution_control import HIGH, KEYS, LOW, H, client_for, predict
+from test_execution_control import HIGH, LOW, H, client_for, predict
 
 from aiqf.control import keyring
 from aiqf.control.keyring import Keyring
@@ -28,19 +27,6 @@ VERIFIER = ROOT / "scripts" / "verify_receipts.py"
 spec = importlib.util.spec_from_file_location("verify_receipts", VERIFIER)
 standalone = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(standalone)
-
-
-@pytest.fixture
-def keyed(env, monkeypatch):
-    """A private receipt key + keyring for this test (rotation must not touch the shared test key)."""
-    sign = env["tmp"] / "signing"
-    key = sign / "receipts_ed25519.pem"
-    Signer.load(key, create=True)
-    keyring.register(sign / "receipt_keyring.json", Signer.load(key), keyring.EPOCH)
-    monkeypatch.setenv("AIQF_RECEIPT_KEY", str(key))
-    keys = KEYS | {"k-scoped": ["fin.analyst", "analyst"], "k-exec": ["cro.adams", "executive"]}
-    write_keyfile(env["tmp"] / "keys.json", keys)
-    return env | {"key": key, "ring": sign / "receipt_keyring.json"}
 
 
 def store_of(e) -> ReceiptStore:

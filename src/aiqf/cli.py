@@ -56,6 +56,12 @@ def main(argv: list[str] | None = None) -> int:
     rc.add_argument("--key-id", help="revoke-key: the compromised key")
     rc.add_argument("--compromised-after", help="revoke-key: ISO time from which its signatures are untrusted")
     rc.add_argument("--reason", help="revoke-key: why")
+    bk = sub.add_parser("backup", help="consistent signed backup, verification and restore of the evidence stores")
+    bk.add_argument("action", choices=["create", "verify", "restore"])
+    bk.add_argument("path", nargs="?", help="verify/restore: the backup directory")
+    bk.add_argument("--out", default=str(ROOT / "backups"), help="create: parent directory for backups")
+    bk.add_argument("--receipts-db", help="default: <models>/../receipts.db")
+    bk.add_argument("--by", help="restore: operator performing the restore (recorded in the recovery receipt)")
     ini = sub.add_parser("init-secrets", help="generate all stack credentials (idempotent; --force rotates)")
     ini.add_argument("--force", action="store_true")
     k = sub.add_parser("keys", help="manage hashed API keys")
@@ -233,6 +239,33 @@ def main(argv: list[str] | None = None) -> int:
             print("rotated: recreate the stack with `docker compose down -v && docker compose up -d` "
                   "(PostgreSQL roles and the Trino keystore are initialised from these values)", file=sys.stderr)
         return 0
+    if a.cmd == "backup":
+        import os
+
+        from aiqf import resilience
+        from aiqf.control.keyring import Keyring
+        from aiqf.control.signing import FileSigner
+
+        key = Path(os.getenv("AIQF_RECEIPT_KEY", ROOT / "secrets" / "receipts" / "receipts_ed25519.pem"))
+        ring = Path(os.getenv("AIQF_RECEIPT_KEYRING", key.parent / "receipt_keyring.json"))
+        rdb = Path(a.receipts_db or os.getenv("AIQF_RECEIPTS_DB", models.parent / "receipts.db"))
+        if a.action == "create":
+            res = resilience.create(Path(a.out), ledger_path, rdb, models, ring, FileSigner(key))
+            print(json.dumps({k: v for k, v in res.items() if k != "files"}, indent=2))
+            return 0
+        if not a.path:
+            print("the backup directory is required", file=sys.stderr)
+            return 2
+        if a.action == "verify":
+            res = resilience.check(Path(a.path), Keyring.load(ring) if ring.exists() else None)
+            print(json.dumps(res, indent=2))
+            return 0 if res["valid"] else 1
+        if not a.by:
+            print("--by is required for restore", file=sys.stderr)
+            return 2
+        res = resilience.restore(Path(a.path), ledger_path, rdb, models, ring, FileSigner(key), a.by)
+        print(json.dumps(res, indent=2, default=str))
+        return 0 if res["valid"] else 1
     if a.cmd == "keys":
         from aiqf.scenarios import policies
         from aiqf.security import create_key

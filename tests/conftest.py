@@ -54,3 +54,20 @@ def env(platform, tmp_path, monkeypatch):
     path.write_text(json.dumps(entries))
     monkeypatch.setenv("AIQF_API_KEYS_FILE", str(path))
     return {"models": models, "tmp": tmp_path, "platform": platform}
+
+
+@pytest.fixture
+def keyed(env, monkeypatch):
+    """A private receipt key + keyring for this test (rotation must not touch the shared test key)."""
+    from test_execution_control import KEYS
+
+    from aiqf.control import keyring
+
+    sign = env["tmp"] / "signing"
+    key = sign / "receipts_ed25519.pem"
+    Signer.load(key, create=True)
+    keyring.register(sign / "receipt_keyring.json", Signer.load(key), keyring.EPOCH)
+    monkeypatch.setenv("AIQF_RECEIPT_KEY", str(key))
+    keys = KEYS | {"k-scoped": ["fin.analyst", "analyst"], "k-exec": ["cro.adams", "executive"]}
+    write_keyfile(env["tmp"] / "keys.json", keys)
+    return env | {"key": key, "ring": sign / "receipt_keyring.json"}
