@@ -44,6 +44,16 @@ CREATE TABLE IF NOT EXISTS sealed_inputs (
   input_sha256 TEXT NOT NULL,
   canonical_input TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS chain_lock (id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL);
+INSERT OR IGNORE INTO chain_lock VALUES (1, 0);
+CREATE TABLE IF NOT EXISTS idempotency (
+  key_id TEXT NOT NULL,
+  idem_key TEXT NOT NULL,
+  input_sha256 TEXT NOT NULL,
+  receipt_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (key_id, idem_key)
+);
 CREATE TRIGGER IF NOT EXISTS receipts_no_update BEFORE UPDATE ON receipts
 BEGIN SELECT RAISE(ABORT, 'receipts are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS receipts_no_delete BEFORE DELETE ON receipts
@@ -61,42 +71,64 @@ class ReceiptStore:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.signer = signer
-        self._lock = threading.Lock()
-        self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=30)
-        self.db.row_factory = sqlite3.Row
+        from aiqf.governance.ledger import LockedConnection, use_rollback_journal
+
+        self._lock = threading.RLock()
+        raw = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=30)
+        raw.row_factory = sqlite3.Row
         if self.path != ":memory:":
-            self.db.execute("PRAGMA journal_mode=WAL")
+            use_rollback_journal(raw)
+        self.db = LockedConnection(raw, self._lock)
         self.db.executescript(SCHEMA)
 
     def issue(self, body: dict, sealed_input: object | None = None) -> dict:
-        """Sign, chain and persist one receipt (cross-process safe: SQLite BEGIN IMMEDIATE)."""
+        """Sign, chain and persist one receipt in its own transaction (used for refusals after a rollback)."""
+        with self._lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                out = self.append(self.db, "main", body, sealed_input)
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+        return out
+
+    def append(self, conn: sqlite3.Connection, schema: str, body: dict, sealed_input: object | None = None,
+               idempotency: tuple[str, str] | None = None) -> dict:
+        """Append within the CALLER's transaction. ``schema`` is "main" for this store's own connection or the
+        alias under which the store is ATTACHed to another connection (the execution gate's atomic unit).
+        The chain_lock update takes the store's write lock before the chain head is read, so concurrent
+        writers through different connections can never fork the chain."""
         body = dict(body)
         body.setdefault("receipt_id", f"rcpt-{uuid.uuid4().hex[:16]}")
         body.setdefault("ended_at", _now())
         body["signer_key_id"] = self.signer.key_id
         if sealed_input is not None:
             body["input_sha256"] = sha256(canonical(sealed_input))
-        with self._lock:
-            self.db.execute("BEGIN IMMEDIATE")
-            try:
-                row = self.db.execute("SELECT receipt_hash FROM receipts ORDER BY seq DESC LIMIT 1").fetchone()
-                prev = row["receipt_hash"] if row else GENESIS
-                body["prev_hash"] = prev
-                h = sha256(prev.encode() + canonical(body))
-                sig = self.signer.sign(bytes.fromhex(h))
-                self.db.execute(
-                    "INSERT INTO receipts (receipt_id, created_at, action, outcome, scenario, subject, body, prev_hash,"
-                    " receipt_hash, signature, signer_key_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (body["receipt_id"], body["ended_at"], body["action"], body["outcome"], body.get("scenario"),
-                     body.get("subject"), canonical(body).decode(), prev, h, sig, self.signer.key_id))
-                if sealed_input is not None:
-                    self.db.execute("INSERT INTO sealed_inputs VALUES (?,?,?)",
-                                    (body["receipt_id"], body["input_sha256"], canonical(sealed_input).decode()))
-                self.db.execute("COMMIT")
-            except BaseException:
-                self.db.execute("ROLLBACK")
-                raise
+        conn.execute(f"UPDATE {schema}.chain_lock SET n = n + 1 WHERE id = 1")
+        row = conn.execute(f"SELECT receipt_hash FROM {schema}.receipts ORDER BY seq DESC LIMIT 1").fetchone()
+        prev = row[0] if row else GENESIS
+        body["prev_hash"] = prev
+        h = sha256(prev.encode() + canonical(body))
+        sig = self.signer.sign(bytes.fromhex(h))
+        conn.execute(
+            f"INSERT INTO {schema}.receipts (receipt_id, created_at, action, outcome, scenario, subject, body, prev_hash,"
+            " receipt_hash, signature, signer_key_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (body["receipt_id"], body["ended_at"], body["action"], body["outcome"], body.get("scenario"),
+             body.get("subject"), canonical(body).decode(), prev, h, sig, self.signer.key_id))
+        if sealed_input is not None:
+            conn.execute(f"INSERT INTO {schema}.sealed_inputs VALUES (?,?,?)",
+                         (body["receipt_id"], body["input_sha256"], canonical(sealed_input).decode()))
+        if idempotency is not None:
+            conn.execute(f"INSERT INTO {schema}.idempotency VALUES (?,?,?,?,?)",
+                         (idempotency[0], idempotency[1], body.get("input_sha256", ""), body["receipt_id"], _now()))
         return body | {"receipt_hash": h, "signature": sig}
+
+    @staticmethod
+    def idempotent_lookup(conn: sqlite3.Connection, schema: str, key_id: str, idem_key: str) -> dict | None:
+        row = conn.execute(f"SELECT input_sha256, receipt_id FROM {schema}.idempotency WHERE key_id=? AND idem_key=?",
+                           (key_id, idem_key)).fetchone()
+        return None if row is None else {"input_sha256": row[0], "receipt_id": row[1]}
 
     def get(self, receipt_id: str) -> dict:
         row = self.db.execute("SELECT * FROM receipts WHERE receipt_id=?", (receipt_id,)).fetchone()

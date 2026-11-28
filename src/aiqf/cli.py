@@ -33,7 +33,10 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("serve", help="run the governed model API")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--host", default="127.0.0.1", help="bind address (default loopback; use 0.0.0.0 in a container)")
-    sub.add_parser("certify", help="issue signed certificates for models whose release gate passed")
+    cer = sub.add_parser("certify", help="issue signed certificates for models whose release gate passed")
+    cer.add_argument("--revoke", metavar="CERTIFICATE_ID", help="revoke a certificate instead (takes effect at once)")
+    cer.add_argument("--by", help="who revokes (required with --revoke)")
+    cer.add_argument("--reason", help="why (required with --revoke)")
     pol = sub.add_parser("policy", help="approve (lock) or check the policy files in force")
     pol.add_argument("action", choices=["lock", "check"])
     pol.add_argument("--by", help="approver recorded in the lock (required for lock)")
@@ -45,7 +48,10 @@ def main(argv: list[str] | None = None) -> int:
     ini = sub.add_parser("init-secrets", help="generate all stack credentials (idempotent; --force rotates)")
     ini.add_argument("--force", action="store_true")
     k = sub.add_parser("keys", help="manage hashed API keys")
-    k.add_argument("action", choices=["create", "list"])
+    k.add_argument("action", choices=["create", "list", "revoke"])
+    k.add_argument("--key-id", help="credential to revoke")
+    k.add_argument("--by", help="who revokes")
+    k.add_argument("--reason", help="why it is revoked")
     k.add_argument("--file", default=str(ROOT / "secrets" / "api_keys.json"))
     k.add_argument("--actor")
     k.add_argument("--role")
@@ -118,8 +124,18 @@ def main(argv: list[str] | None = None) -> int:
         from aiqf.governance.ledger import Ledger
         from aiqf.pipeline import step_certify
 
-        cards = {p.parent.name: json.loads(p.read_text()) for p in sorted(models.glob("*/model_card.json"))}
         ledger = Ledger(ledger_path)
+        if a.revoke:
+            from aiqf.control import certification
+
+            if not (a.by and a.reason):
+                print("--by and --reason are required with --revoke", file=sys.stderr)
+                return 2
+            rev = certification.revoke(models, a.revoke, a.by, a.reason)
+            ledger.record(a.by, "risk_owner", "certificate.revoked", None, a.revoke, rev)
+            print(f"revoked {a.revoke}: the gate refuses every decision by that model from now on")
+            return 0
+        cards = {p.parent.name: json.loads(p.read_text()) for p in sorted(models.glob("*/model_card.json"))}
         for key, doc in step_certify(cards, models, ledger).items():
             print(f"{key:<14} " + (f"certified {doc['certificate']['certificate_id']} until "
                                    f"{doc['certificate']['expires_at']}" if doc else "NOT certified (gate failed)"))
@@ -180,7 +196,17 @@ def main(argv: list[str] | None = None) -> int:
         path = Path(a.file)
         if a.action == "list":
             for e in json.loads(path.read_text()) if path.exists() else []:
-                print(f"{e['key_id']:<28} {e['role']:<11} {e['actor']:<24} expires={e.get('expires', '-')}")
+                state = "REVOKED" if e.get("revoked") else f"expires={e.get('expires', '-')}"
+                print(f"{e['key_id']:<28} {e['role']:<11} {e['actor']:<24} {state}")
+            return 0
+        if a.action == "revoke":
+            from aiqf.security import revoke_key
+
+            if not (a.key_id and a.by and a.reason):
+                print("--key-id, --by and --reason are required", file=sys.stderr)
+                return 2
+            revoke_key(path, a.key_id, a.by, a.reason)
+            print(f"revoked {a.key_id}; running services refuse it on their next request (including in-flight ones)")
             return 0
         if not (a.actor and a.role):
             print("--actor and --role are required", file=sys.stderr)

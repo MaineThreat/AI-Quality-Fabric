@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -8,6 +10,7 @@ import pytest
 _KEYS = Path(tempfile.mkdtemp(prefix="aiqf-test-keys-"))
 os.environ.setdefault("AIQF_CERT_SIGNING_KEY", str(_KEYS / "certification_ed25519.pem"))
 os.environ.setdefault("AIQF_RECEIPT_KEY", str(_KEYS / "receipts_ed25519.pem"))
+from aiqf.control import certification  # noqa: E402
 from aiqf.control.signing import Signer  # noqa: E402
 
 Signer.load(os.environ["AIQF_RECEIPT_KEY"], create=True)
@@ -34,3 +37,20 @@ def write_keyfile(path: Path, keys: dict[str, list[str]]) -> Path:
     path.write_text(json.dumps([{"key_id": f"test-{i}", "sha256": digest(k), "actor": a, "role": r}
                                 for i, (k, (a, r)) in enumerate(keys.items())]))
     return path
+
+
+@pytest.fixture
+def env(platform, tmp_path, monkeypatch):
+    """An isolated copy of the certified models (so tests can tamper with them) and a fresh ledger."""
+    models = tmp_path / "artifacts" / "models"
+    shutil.copytree(platform["models"], models)
+    shutil.copy(platform["models"].parent / certification.PUBKEY_FILE, models.parent / certification.PUBKEY_FILE)
+    from test_execution_control import KEYS
+
+    keys = KEYS | {"k-scoped": ["fin.analyst", "analyst"]}
+    path = write_keyfile(tmp_path / "keys.json", keys)
+    entries = json.loads(path.read_text())
+    entries[-1]["scenarios"] = ["finance"]  # credential scoped to finance only
+    path.write_text(json.dumps(entries))
+    monkeypatch.setenv("AIQF_API_KEYS_FILE", str(path))
+    return {"models": models, "tmp": tmp_path, "platform": platform}

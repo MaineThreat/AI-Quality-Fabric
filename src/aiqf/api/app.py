@@ -33,7 +33,7 @@ from aiqf.control.gate import Check, ExecutionRefused, Gate, Operator, effective
 from aiqf.control.receipts import ReceiptStore
 from aiqf.control.signing import Signer, load_public, sha256
 from aiqf.governance.evidence import build_evidence_pack
-from aiqf.governance.ledger import GovernanceError, Ledger
+from aiqf.governance.ledger import Ledger
 from aiqf.scenarios import ROOT, SCENARIOS, Scenario, policies, scenario_policy
 from aiqf.security import ConfigurationError, KeyStore
 
@@ -109,7 +109,7 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
                 models[k] = ml.load(model_dir, k)
         app.state.models = models
         app.state.gate = Gate(ReceiptStore(receipts_db, signer), model_dir, access, cert_public, effective_policy,
-                              app.state.registry, loaded)
+                              app.state.registry, loaded, ledger=app.state.ledger, credential_active=keystore.active)
         yield
 
     app = FastAPI(title="AI Quality Fabric - Governed Model API", version="0.1.0", lifespan=lifespan,
@@ -147,19 +147,18 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         # Inadmissible input is a refused execution: it gets a signed receipt too (raw input hashed, never sealed).
         raw = await request.body()
         op = Operator(who.actor, who.role, who.key_id, list(who.scenarios) if who.scenarios else None)
-        receipt = request.app.state.gate.store.issue(request.app.state.gate._body(
-            "predict" if request.url.path.endswith("/predict") else "request", "refused",
-            None, op, scenario, request.url.path,
+        receipt = request.app.state.gate.refuse_now(
+            "predict" if request.url.path.endswith("/predict") else "request", op, scenario, request.url.path,
             [Check("admissibility", False, f"input contract violated: {len(errors)} error(s)")],
-            raw_input_sha256=sha256(raw)))
+            raw_input_sha256=sha256(raw))
         return JSONResponse(status_code=422, content={"detail": errors, "control": "input_contract",
-                                                      "receipt_id": receipt["receipt_id"]})
+                                                      "receipt_id": (receipt or {}).get("receipt_id")})
 
     @app.exception_handler(ExecutionRefused)
     async def refused(request: Request, exc: ExecutionRefused):
         metrics["execution_refused"] += 1
         return JSONResponse(status_code=exc.status, content={
-            "detail": str(exc), "control": "execution_gate", "receipt_id": exc.receipt["receipt_id"],
+            "detail": str(exc), "control": "execution_gate", "receipt_id": (exc.receipt or {}).get("receipt_id"),
             "checks": [c.__dict__ for c in exc.checks]})
 
     @app.middleware("http")
@@ -169,6 +168,22 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         metrics[f"http_{resp.status_code}"] += 1
         metrics["latency_ms_total"] += (time.perf_counter() - t0) * 1000
         return resp
+
+    def replayed_response(receipt: dict) -> dict:
+        """Idempotent retry: answer from the original signed receipt; nothing is executed a second time."""
+        metrics["idempotent_replays"] += 1
+        return (receipt.get("result") or {}) | {"receipt_id": receipt["receipt_id"], "idempotent_replay": True,
+                                                "original_outcome": receipt["outcome"]}
+
+    def governance_violation(request: Request, p: Principal, subject: str, exc: ExecutionRefused) -> None:
+        """Recorded AFTER the unit rolled back, so the violation itself survives in the audit ledger."""
+        failed = [c for c in exc.checks if not c.passed]
+        kind = "authz_denials" if exc.status == 403 else "governance_violations"
+        metrics[kind] += 1
+        if any(c.gate == "admissibility" for c in failed):
+            request.app.state.ledger.record(p.actor, p.role, "governance.violation", None, subject,
+                                            {"reason": failed[-1].detail,
+                                             "receipt_id": (exc.receipt or {}).get("receipt_id")})
 
     # ------------------------------------------------------------------ platform
     @app.get("/health")
@@ -219,42 +234,44 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         Batch = create_model(f"{sc.key.title()}Batch", records=(list[Rec], Field(..., min_length=1, max_length=100)))
 
         @app.post(f"/v1/{sc.key}/predict", tags=[sc.key], summary=f"Score {sc.title} records")
-        def predict(body: Batch, request: Request, p: Principal = Depends(require("predict"))):  # type: ignore
+        def predict(body: Batch, request: Request, p: Principal = Depends(require("predict")),  # type: ignore
+                    idem: str | None = Header(default=None, alias="Idempotency-Key", max_length=128)):
             gate: Gate = request.app.state.gate
             bundle = request.app.state.models.get(sc.key)
             rows = [r.model_dump() for r in body.records]
             sealed = {"records": rows}
             op = p.operator()
-            # T=0: certification, authority and policy lock are proven before anything is scored or released.
-            started, checks, ctx = gate.preflight("predict", op, sc.key, f"batch:{len(rows)}", bundle, sealed)
-            card = bundle["card"]
-            constraints = gate.constraints(sc.key)  # governance decisions enforced as runtime conditions
-            threshold = effective_threshold(card["review_threshold"], constraints)
-            no_auto = any(c["type"] == "no_auto_clear" for c in constraints)
-            checks.append(Check("admissibility", True, "input contract satisfied; "
-                                f"{len(constraints)} runtime constraint(s) applied"))
-            scores = score_records(sc, bundle["model"], rows)
-            results = [{"entity_id": r["entity_id"], "score": s, "decision": route(s, threshold, card["risk_tier"], no_auto)}
-                       for r, s in zip(rows, scores, strict=True)]
-            receipt = gate.release("predict", started, op, sc.key, f"batch:{len(rows)}", checks, sealed,
-                                   model=ctx["model"], policy=ctx["policy"], constraints=constraints,
-                                   result={"risk_tier": card["risk_tier"], "base_threshold": card["review_threshold"],
-                                           "effective_threshold": threshold, "results": results})
-            # Side effects happen only after the release receipt exists.
-            led: Ledger = request.app.state.ledger
-            for res in results:
-                rid = None
-                if res["decision"] == "pending_human_review":
-                    rid = led.request_approval(sc.key, res["entity_id"], card["model_version"], res["score"],
-                                               p.actor, p.role)
-                led.record(p.actor, p.role, "prediction.made", sc.key, res["entity_id"],
-                           {"score": res["score"], "decision": res["decision"], "model_version": card["model_version"],
-                            "approval_request": rid, "receipt_id": receipt["receipt_id"]})
-                res["approval_request_id"] = rid
-                metrics[f"predictions_{sc.key}"] += 1
-            return {"model_version": card["model_version"], "risk_tier": card["risk_tier"],
-                    "review_threshold": threshold, "constraints": constraints,
-                    "receipt_id": receipt["receipt_id"], "results": results}
+            # T=0: certification, authority and policy are validated, the batch is scored and its side effects
+            # written, the state is re-validated (fence) and the receipt appended - all in ONE transaction.
+            with gate.execute("predict", op, sc.key, f"batch:{len(rows)}", bundle=bundle, sealed_input=sealed,
+                              idempotency_key=idem) as u:
+                if u.replayed:
+                    return replayed_response(u.receipt)
+                card = bundle["card"]
+                threshold = effective_threshold(card["review_threshold"], u.constraints)
+                no_auto = any(c["type"] == "no_auto_clear" for c in u.constraints)
+                u.checks.append(Check("admissibility", True, "input contract satisfied; "
+                                      f"{len(u.constraints)} runtime constraint(s) applied"))
+                scores = score_records(sc, bundle["model"], rows)
+                results = [{"entity_id": r["entity_id"], "score": s,
+                            "decision": route(s, threshold, card["risk_tier"], no_auto)}
+                           for r, s in zip(rows, scores, strict=True)]
+                led: Ledger = request.app.state.ledger
+                for res in results:  # joins the unit's transaction: durable only together with the receipt
+                    rid = None
+                    if res["decision"] == "pending_human_review":
+                        rid = led.request_approval(sc.key, res["entity_id"], card["model_version"], res["score"],
+                                                   p.actor, p.role)
+                    led.record(p.actor, p.role, "prediction.made", sc.key, res["entity_id"],
+                               {"score": res["score"], "decision": res["decision"],
+                                "model_version": card["model_version"], "approval_request": rid,
+                                "receipt_id": u.receipt_id})
+                    res["approval_request_id"] = rid
+                u.result = {"model_version": card["model_version"], "risk_tier": card["risk_tier"],
+                            "base_threshold": card["review_threshold"], "review_threshold": threshold,
+                            "effective_threshold": threshold, "constraints": u.constraints, "results": results}
+            metrics[f"predictions_{sc.key}"] += len(results)
+            return u.result | {"receipt_id": u.receipt["receipt_id"]}
 
         @app.get(f"/v1/{sc.key}/model-card", tags=[sc.key])
         def model_card(request: Request, _: Principal = Depends(require("read"))):
@@ -273,7 +290,8 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         return request.app.state.ledger.approvals(status=status or None, scenario=scenario)
 
     @app.post("/v1/approvals/{request_id}/decision", tags=["governance"])
-    def decide(request_id: str, body: Decision, request: Request, p: Principal = Depends(require("approve"))):
+    def decide(request_id: str, body: Decision, request: Request, p: Principal = Depends(require("approve")),
+               idem: str | None = Header(default=None, alias="Idempotency-Key", max_length=128)):
         gate: Gate = request.app.state.gate
         try:
             scenario = request.app.state.ledger.approval(request_id)["scenario"]
@@ -281,20 +299,19 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
             raise HTTPException(404, "unknown approval request") from None
         op = p.operator()
         sealed = {"request_id": request_id, "decision": body.decision, "rationale": body.rationale}
-        started, checks, ctx = gate.preflight("approval.decide", op, scenario, request_id, sealed_input=sealed)
         try:
-            # admissibility (state, segregation of duties) is evaluated atomically with the decision itself
-            out = request.app.state.ledger.decide(request_id, p.actor, body.decision, body.rationale, role=p.role)
-        except GovernanceError as e:
-            metrics["governance_violations"] += 1
-            request.app.state.ledger.record(p.actor, p.role, "governance.violation", None, request_id,
-                                            {"reason": str(e)})
-            gate.refuse("approval.decide", started, op, scenario, request_id,
-                        [*checks, Check("admissibility", False, str(e))], sealed, status=409, **ctx)
-        receipt = gate.release("approval.decide", started, op, scenario, request_id,
-                               [*checks, Check("admissibility", True, "pending, rationale given, requester != reviewer")],
-                               sealed, result={"status": out["status"]}, **ctx)
-        return out | {"receipt_id": receipt["receipt_id"]}
+            with gate.execute("approval.decide", op, scenario, request_id, sealed_input=sealed,
+                              idempotency_key=idem) as u:
+                if u.replayed:
+                    return replayed_response(u.receipt)
+                # admissibility (state, segregation of duties) is evaluated inside the same unit as the decision
+                out = request.app.state.ledger.decide(request_id, p.actor, body.decision, body.rationale, role=p.role)
+                u.checks.append(Check("admissibility", True, "pending, rationale given, requester != reviewer"))
+                u.result = out
+        except ExecutionRefused as e:
+            governance_violation(request, p, request_id, e)
+            raise
+        return u.result | {"receipt_id": u.receipt["receipt_id"]}
 
     # ------------------------------------------------------------------ resolution pathways & roadmap
     @app.get("/v1/issues", tags=["resolution"])
@@ -315,7 +332,8 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         return json.loads(json.dumps(iss, default=str))
 
     @app.post("/v1/issues/{issue_id}/decisions", tags=["resolution"])
-    def decide_issue(issue_id: str, body: IssueDecision, request: Request, p: Principal = Depends(principal)):
+    def decide_issue(issue_id: str, body: IssueDecision, request: Request, p: Principal = Depends(principal),
+                     idem: str | None = Header(default=None, alias="Idempotency-Key", max_length=128)):
         reg: resolution.Registry = request.app.state.registry
         gate: Gate = request.app.state.gate
         try:
@@ -324,22 +342,17 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
             raise HTTPException(404, "unknown issue") from None
         op = p.operator()
         sealed = {"issue_id": issue_id, "option": body.option, "rationale": body.rationale}
-        started, checks, ctx = gate.preflight("issue.decide", op, scenario, issue_id, sealed_input=sealed)
         try:
-            iss = reg.decide(issue_id, p.actor, p.role, access.get(p.role, []), body.option, body.rationale)
-        except PermissionError as e:
-            metrics["authz_denials"] += 1
-            gate.refuse("issue.decide", started, op, scenario, issue_id, [*checks, Check("authority", False, str(e))],
-                        sealed, status=403, **ctx)
-        except GovernanceError as e:
-            metrics["governance_violations"] += 1
-            request.app.state.ledger.record(p.actor, p.role, "governance.violation", None, issue_id, {"reason": str(e)})
-            gate.refuse("issue.decide", started, op, scenario, issue_id, [*checks, Check("admissibility", False, str(e))],
-                        sealed, status=409, **ctx)
-        receipt = gate.release("issue.decide", started, op, scenario, issue_id,
-                               [*checks, Check("admissibility", True, "valid option at current stage, rationale given")],
-                               sealed, result={"stage_key": iss["stage_key"], "status": iss["status"]}, **ctx)
-        return json.loads(json.dumps(iss | {"receipt_id": receipt["receipt_id"]}, default=str))
+            with gate.execute("issue.decide", op, scenario, issue_id, sealed_input=sealed, idempotency_key=idem) as u:
+                if u.replayed:
+                    return replayed_response(u.receipt)
+                iss = reg.decide(issue_id, p.actor, p.role, access.get(p.role, []), body.option, body.rationale)
+                u.checks.append(Check("admissibility", True, "valid option at current stage, rationale given"))
+                u.result = json.loads(json.dumps(iss, default=str))
+        except ExecutionRefused as e:
+            governance_violation(request, p, issue_id, e)
+            raise
+        return u.result | {"receipt_id": u.receipt["receipt_id"]}
 
     @app.get("/v1/roadmap", tags=["resolution"])
     def roadmap(request: Request, _: Principal = Depends(require("read"))):

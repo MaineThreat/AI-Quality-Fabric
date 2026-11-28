@@ -10,6 +10,10 @@ risk review, the gate enforces it on every subsequent decision until that issue 
 
 from __future__ import annotations
 
+import sqlite3
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +23,7 @@ import pandas as pd
 from aiqf.control import certification, policy_lock
 from aiqf.control.receipts import ReceiptStore
 from aiqf.control.signing import canonical, sha256
+from aiqf.governance.ledger import GovernanceError
 from aiqf.scenarios import SCENARIOS, Scenario
 
 #: Issue-pathway options that, once decided on an active issue, constrain execution for that scenario.
@@ -53,9 +58,30 @@ class Operator:
 
 
 class ExecutionRefused(Exception):
-    def __init__(self, status: int, receipt: dict, checks: list[Check]):
+    def __init__(self, status: int, receipt: dict | None, checks: list[Check]):
         super().__init__(next((c.detail for c in checks if not c.passed), "refused"))
         self.status, self.receipt, self.checks = status, receipt, checks
+
+
+class _Refusal(Exception):
+    """Internal: abort the unit of work (rolling back any partial action) and issue a refusal receipt."""
+
+    def __init__(self, status: int, checks: list[Check]):
+        self.status, self.checks = status, checks
+
+
+@dataclass
+class Unit:
+    """One execution, handed to the caller between validation and commit."""
+
+    started: str
+    checks: list[Check]
+    ctx: dict
+    constraints: list[dict]
+    receipt_id: str = field(default_factory=lambda: f"rcpt-{uuid.uuid4().hex[:16]}")  # known before commit
+    replayed: bool = False
+    receipt: dict | None = None
+    result: dict | None = None
 
 
 @dataclass
@@ -67,6 +93,13 @@ class Gate:
     effective_policy: dict = field(default_factory=dict)  # hashes of the policy this process loaded at start
     registry: object | None = None
     loaded_sha256: dict = field(default_factory=dict)  # scenario -> sha256 of the artifact loaded in memory
+    ledger: object | None = None  # governance Ledger; the receipt store is ATTACHed to it as "rc"
+    credential_active: Callable[[str], bool] | None = None  # live credential validity (revocation / expiry)
+    before_commit: Callable[[Unit], None] | None = None  # fault-injection seam for tests
+
+    def __post_init__(self):
+        if self.ledger is not None:
+            self.ledger.attach(self.store.path, "rc")
 
     # ------------------------------------------------------------------ checks
     def check_certification(self, scenario: str, bundle: dict | None) -> tuple[Check, dict | None]:
@@ -83,6 +116,8 @@ class Gate:
             return Check("authority", False, f"role '{op.role}' lacks '{need}'")
         if scenario and op.scenarios is not None and scenario not in op.scenarios:
             return Check("authority", False, f"credential {op.key_id} is not scoped to '{scenario}'")
+        if self.credential_active is not None and not self.credential_active(op.key_id):
+            return Check("authority", False, f"credential {op.key_id} is revoked or expired")
         return Check("authority", True, f"{op.actor} ({op.role}, key {op.key_id}) authorised for {action}")
 
     def check_policy(self) -> tuple[Check, dict]:
@@ -101,40 +136,116 @@ class Gate:
                     out.append(c | {"issue_id": iss["issue_id"], "decided_by": d["actor"], "decided_at": d["decided_at"]})
         return out
 
-    # ------------------------------------------------------------------ outcomes
+    def _validate(self, action, op, scenario, bundle) -> tuple[list[Check], dict, dict]:
+        checks, ctx, snap = [], {}, {}
+        if action == "predict":
+            c, cert = self.check_certification(scenario, bundle)
+            checks.append(c)
+            snap["certificate_id"] = (cert or {}).get("certificate_id")
+            ctx["model"] = None if bundle is None else {
+                "version": bundle["card"]["model_version"], "artifact_sha256": self.loaded_sha256.get(scenario),
+                "certificate_id": snap["certificate_id"]}
+        checks.append(self.check_authority(op, action, scenario))
+        pc, st = self.check_policy()
+        checks.append(pc)
+        snap["policy_sha256"] = st.get("policy_sha256")
+        ctx["policy"] = {"policy_sha256": st.get("policy_sha256"), "locked_by": st.get("locked_by")}
+        return checks, ctx, snap
+
+    def _fence(self, action, op, scenario, bundle, snap) -> list[Check]:
+        """Commit-time re-validation: the state that was validated must still be the state in force."""
+        fence = []
+        pc, st = self.check_policy()
+        same = pc.passed and st.get("policy_sha256") == snap["policy_sha256"]
+        fence.append(Check("fence.policy_lock", same, "policy unchanged since validation" if same else
+                           f"policy changed between validation and execution ({pc.detail})"))
+        if action == "predict":
+            c, cert = self.check_certification(scenario, bundle)
+            same = c.passed and (cert or {}).get("certificate_id") == snap["certificate_id"]
+            fence.append(Check("fence.certification", same, "certificate unchanged since validation" if same else
+                               f"certification changed between validation and execution ({c.detail})"))
+        a = self.check_authority(op, action, scenario)
+        fence.append(Check("fence.authority", a.passed, "credential still valid" if a.passed else
+                           f"authority changed between validation and execution ({a.detail})"))
+        return fence
+
     def _body(self, action, outcome, started, op, scenario, subject, checks, **extra) -> dict:
         return {"action": action, "outcome": outcome, "started_at": started,
                 "operator": asdict(op), "scenario": scenario, "subject": subject,
                 "checks": [asdict(c) for c in checks], "regulatory_basis": REGULATORY_BASIS, **extra}
 
-    def refuse(self, action, started, op, scenario, subject, checks, sealed_input=None, status=409, **extra):
-        receipt = self.store.issue(self._body(action, "refused", started, op, scenario, subject, checks, **extra),
-                                   sealed_input)
-        raise ExecutionRefused(status, receipt, checks)
+    # ------------------------------------------------------------------ the atomic unit
+    @contextmanager
+    def execute(self, action: str, op: Operator, scenario: str | None, subject: str | None, *,
+                bundle: dict | None = None, sealed_input=None, idempotency_key: str | None = None) -> Iterator[Unit]:
+        """Validate, act and record as ONE transaction (no time-of-check/time-of-use gap).
 
-    def release(self, action, started, op, scenario, subject, checks, sealed_input=None, **extra) -> dict:
-        return self.store.issue(self._body(action, "released", started, op, scenario, subject, checks, **extra),
-                                sealed_input)
-
-    def preflight(self, action: str, op: Operator, scenario: str | None, subject: str | None,
-                  bundle: dict | None = None, sealed_input=None) -> tuple[str, list[Check], dict]:
-        """Run certification (when a model is involved), authority and policy checks; refuse on any failure."""
+        Inside a single SQLite transaction spanning governance.db and the ATTACHed receipt store:
+          1. validate certification, authority, policy and read runtime constraints (consistent snapshot);
+          2. yield to the caller, who performs the action (its writes join the same transaction);
+          3. FENCE: re-validate policy, certificate and credential; any change since step 1 aborts;
+          4. append the signed release receipt; COMMIT - action and receipt become durable together.
+        Any refusal or failure rolls the whole unit back; a refusal receipt is then written on its own, so a
+        refused action leaves exactly one artifact: the receipt explaining why. If even that cannot be written
+        (evidence store down), the request fails closed with no receipt and no action."""
+        if self.ledger is None:
+            raise RuntimeError("Gate.execute requires the governance ledger")
         started = datetime.now(UTC).isoformat(timespec="milliseconds")
-        checks, ctx = [], {}
-        if action == "predict":
-            c, cert = self.check_certification(scenario, bundle)
-            checks.append(c)
-            ctx["model"] = None if bundle is None else {
-                "version": bundle["card"]["model_version"], "artifact_sha256": self.loaded_sha256.get(scenario),
-                "certificate_id": (cert or {}).get("certificate_id")}
-        checks.append(self.check_authority(op, action, scenario))
-        pc, st = self.check_policy()
-        checks.append(pc)
-        ctx["policy"] = {"policy_sha256": st.get("policy_sha256"), "locked_by": st.get("locked_by")}
-        if not all(c.passed for c in checks):
-            status = 403 if any(c.gate == "authority" and not c.passed for c in checks) else 409
-            self.refuse(action, started, op, scenario, subject, checks, sealed_input, status=status, **ctx)
-        return started, checks, ctx
+        ctx: dict = {}
+        input_hash = sha256(canonical(sealed_input)) if sealed_input is not None else ""
+        try:
+            with self.ledger.transaction() as db:
+                if idempotency_key:
+                    prior = ReceiptStore.idempotent_lookup(db, "rc", op.key_id, idempotency_key)
+                    if prior is not None:
+                        if prior["input_sha256"] != input_hash:
+                            raise _Refusal(409, [Check("replay_protection", False,
+                                                       "idempotency key reused with a different request")])
+                        unit = Unit(started, [], ctx, [], replayed=True, receipt=self.store.get(prior["receipt_id"]))
+                        yield unit  # caller must answer from the original receipt and perform NOTHING
+                        return
+                checks, ctx, snap = self._validate(action, op, scenario, bundle)
+                if not all(c.passed for c in checks):
+                    raise _Refusal(403 if any(c.gate == "authority" and not c.passed for c in checks) else 409, checks)
+                constraints = self.constraints(scenario) if scenario and action == "predict" else []
+                unit = Unit(started, checks, ctx, constraints)
+                try:
+                    yield unit
+                except GovernanceError as e:
+                    raise _Refusal(409, [*checks, Check("admissibility", False, str(e))]) from None
+                except PermissionError as e:
+                    raise _Refusal(403, [*checks, Check("authority", False, str(e))]) from None
+                if self.before_commit is not None:
+                    self.before_commit(unit)
+                fence = self._fence(action, op, scenario, bundle, snap)
+                if not all(c.passed for c in fence):
+                    raise _Refusal(409, [*unit.checks, *fence])
+                extra = dict(ctx, receipt_id=unit.receipt_id)
+                if constraints:
+                    extra["constraints"] = constraints
+                unit.receipt = self.store.append(
+                    db, "rc", self._body(action, "released", started, op, scenario, subject,
+                                         [*unit.checks, *fence], result=unit.result, **extra),
+                    sealed_input, (op.key_id, idempotency_key) if idempotency_key else None)
+        except _Refusal as r:
+            receipt = self._refusal_receipt(action, started, op, scenario, subject, r.checks, sealed_input, ctx)
+            raise ExecutionRefused(r.status, receipt, r.checks) from None
+        except sqlite3.Error as e:
+            checks = [Check("evidence_store", False, f"governance/evidence store unavailable: {type(e).__name__}")]
+            receipt = self._refusal_receipt(action, started, op, scenario, subject, checks, sealed_input, ctx)
+            raise ExecutionRefused(503, receipt, checks) from None
+
+    def _refusal_receipt(self, action, started, op, scenario, subject, checks, sealed_input, ctx) -> dict | None:
+        try:
+            return self.store.issue(self._body(action, "refused", started, op, scenario, subject, checks, **ctx),
+                                    sealed_input)
+        except sqlite3.Error:
+            return None  # fail closed: nothing was released; there is no evidence store to write to
+
+    def refuse_now(self, action, op, scenario, subject, checks, **extra) -> dict | None:
+        """Refusal outside a unit (e.g. inadmissible input rejected before any unit starts)."""
+        started = datetime.now(UTC).isoformat(timespec="milliseconds")
+        return self._refusal_receipt(action, started, op, scenario, subject, checks, None, extra)
 
 
 # ---------------------------------------------------------------------- scoring shared by serving and replay

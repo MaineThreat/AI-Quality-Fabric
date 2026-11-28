@@ -69,6 +69,55 @@ def _hash(prev: str, body: dict) -> str:
     return hashlib.sha256((prev + canonical).encode()).hexdigest()
 
 
+def use_rollback_journal(db: sqlite3.Connection) -> None:
+    """Rollback-journal mode: SQLite guarantees atomic commit across ATTACHed database files only outside WAL,
+    and the execution gate commits governance state and its decision receipt as ONE transaction."""
+    try:
+        if db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
+            db.execute("PRAGMA journal_mode=DELETE")
+    except sqlite3.OperationalError:
+        pass  # another connection holds the file; the first opener converts it
+
+
+class _Result:
+    """A fully materialised statement result (fetched while the connection lock was held)."""
+
+    __slots__ = ("_rows", "rowcount", "lastrowid", "description")
+
+    def __init__(self, cur: sqlite3.Cursor):
+        self._rows = cur.fetchall()
+        self.rowcount, self.lastrowid, self.description = cur.rowcount, cur.lastrowid, cur.description
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
+class LockedConnection:
+    """One SQLite connection shared by a thread pool. Every statement executes AND is fetched under the owner's
+    re-entrant lock, and an open transaction holds that lock until COMMIT/ROLLBACK - so a concurrent request can
+    neither interleave statements with it nor read its uncommitted writes."""
+
+    def __init__(self, conn: sqlite3.Connection, lock):
+        self.raw, self._lock = conn, lock
+
+    def execute(self, sql: str, args=()) -> _Result:
+        with self._lock:
+            return _Result(self.raw.execute(sql, args))
+
+    def executescript(self, script: str) -> None:
+        with self._lock:
+            self.raw.executescript(script)
+
+    def __getattr__(self, name):  # in_transaction, row_factory, backup, close, ...
+        return getattr(self.raw, name)
+
+
 class Ledger:
     """Writers are serialised across threads (a lock) AND processes (SQLite ``BEGIN IMMEDIATE``), so the API,
     the pipeline and Airflow can share one database without forking the hash chain."""
@@ -78,12 +127,19 @@ class Ledger:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=30)
-        self.db.row_factory = sqlite3.Row
+        raw = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=30)
+        raw.row_factory = sqlite3.Row
         if self.path != ":memory:":
-            self.db.execute("PRAGMA journal_mode=WAL")
+            use_rollback_journal(raw)
+        self.db = LockedConnection(raw, self._lock)
         self.db.executescript(SCHEMA)
         self._depth = 0
+
+    def attach(self, path: str | Path, alias: str) -> None:
+        """Attach another database (e.g. the receipt store) so one transaction can span both files."""
+        attached = {r[1] for r in self.db.execute("PRAGMA database_list")}
+        if alias not in attached:
+            self.db.execute(f"ATTACH DATABASE ? AS {alias}", (str(path),))
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -102,22 +158,25 @@ class Ledger:
                 raise
             self._depth -= 1
             if outer:
-                self.db.execute("COMMIT")
+                try:
+                    self.db.execute("COMMIT")
+                except BaseException:
+                    if self.db.in_transaction:
+                        self.db.execute("ROLLBACK")
+                    raise
 
     def snapshot(self, target: str | Path) -> Path:
-        """Consistent copy of the whole database (including WAL contents) via SQLite's backup API."""
+        """Consistent copy of the whole database via SQLite's backup API."""
         target = Path(target)
         dst = sqlite3.connect(target)
         with self._lock:
-            self.db.backup(dst)
+            self.db.raw.backup(dst)
         dst.close()
         return target
 
     def close(self) -> None:
-        """Fold the WAL into the main file so the database is a single self-contained artifact."""
+        """Close the connection (rollback-journal mode: the main file is always self-contained)."""
         with self._lock:
-            if self.path != ":memory:":
-                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             self.db.close()
 
     # ---------------------------------------------------------------- audit
@@ -149,7 +208,8 @@ class Ledger:
     def events(self, scenario: str | None = None, limit: int = 1000) -> pd.DataFrame:
         sql = "SELECT * FROM audit_events" + (" WHERE scenario = ?" if scenario else "") + " ORDER BY seq DESC LIMIT ?"
         args = (scenario, limit) if scenario else (limit,)
-        return pd.read_sql_query(sql, self.db, params=args)
+        with self._lock:
+            return pd.read_sql_query(sql, self.db.raw, params=args)
 
     # ---------------------------------------------------------------- approvals
     def request_approval(self, scenario: str, entity_id: str, model_version: str, score: float,

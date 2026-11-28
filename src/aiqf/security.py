@@ -53,9 +53,35 @@ def new_key() -> str:
 
 
 class KeyStore:
-    def __init__(self, entries: dict[str, KeyEntry], mode: str):
+    """Hashed key store. In ``keys`` mode the file is re-read whenever it changes, so revoking or expiring a
+    credential (`aiqf keys revoke`) takes effect immediately - including between validation and execution."""
+
+    def __init__(self, entries: dict[str, KeyEntry], mode: str, path: Path | None = None, roles: set[str] | None = None):
         self._by_hash = entries
         self.mode = mode
+        self._path, self._roles = path, roles
+        self._mtime = path.stat().st_mtime_ns if path and path.exists() else None
+
+    def _refresh(self) -> None:
+        if self._path is None:
+            return
+        try:
+            mtime = self._path.stat().st_mtime_ns
+        except FileNotFoundError:
+            self._by_hash = {}  # key file removed: fail closed
+            return
+        if mtime != self._mtime:
+            try:
+                self._by_hash = KeyStore.from_file(self._path, self._roles or set())._by_hash
+            except ConfigurationError:
+                self._by_hash = {}  # unreadable / invalid after a change: fail closed until fixed
+            self._mtime = mtime
+
+    def active(self, key_id: str) -> bool:
+        """Is this credential still valid right now (present, not revoked, not expired)?"""
+        self._refresh()
+        today = datetime.now(UTC).date()
+        return any(e.key_id == key_id and (e.expires is None or e.expires >= today) for e in self._by_hash.values())
 
     def __len__(self) -> int:
         return len(self._by_hash)
@@ -63,6 +89,7 @@ class KeyStore:
     def resolve(self, presented: str) -> KeyEntry | None:
         if not presented or len(presented) > 256:
             return None
+        self._refresh()
         entry = self._by_hash.get(digest(presented))
         if entry is None:
             return None
@@ -83,7 +110,8 @@ class KeyStore:
                 "No API keys configured: set AIQF_API_KEYS_FILE to a hashed key file (see `aiqf keys create`), "
                 "or set AIQF_AUTH_MODE=demo explicitly for a local demonstration."
             )
-        return cls.from_file(Path(path), roles)
+        store = cls.from_file(Path(path), roles)
+        return cls(store._by_hash, "keys", Path(path), roles)
 
     @classmethod
     def from_file(cls, path: Path, roles: set[str]) -> KeyStore:
@@ -95,6 +123,8 @@ class KeyStore:
             raise ConfigurationError(f"{path} must contain a JSON list of key entries")
         entries: dict[str, KeyEntry] = {}
         for e in raw:
+            if isinstance(e, dict) and e.get("revoked"):
+                continue  # revoked credentials stay in the file for the record but never resolve
             if not isinstance(e, dict) or not all(isinstance(e.get(f), str) and e.get(f) for f in ("key_id", "actor")):
                 raise ConfigurationError(f"key entry {e!r:.80} must have non-empty 'key_id' and 'actor'")
             if e.get("role") not in roles:
@@ -135,3 +165,15 @@ def create_key(path: Path, actor: str, role: str, roles: set[str], expires: str 
     path.write_text(json.dumps(entries, indent=2))
     os.chmod(path, 0o640)
     return key, entry
+
+
+def revoke_key(path: Path, key_id: str, by: str, reason: str) -> dict:
+    """Mark a credential revoked (kept in the file for the audit record). Running services pick it up on change."""
+    entries = json.loads(path.read_text())
+    for e in entries:
+        if e.get("key_id") == key_id:
+            e |= {"revoked": True, "revoked_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
+                  "revoked_by": by, "revocation_reason": reason}
+            path.write_text(json.dumps(entries, indent=2))
+            return e
+    raise ConfigurationError(f"no key '{key_id}' in {path}")

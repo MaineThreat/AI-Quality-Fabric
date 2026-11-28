@@ -18,6 +18,23 @@ from aiqf.scenarios import policies
 
 CERT_FILE = "certificate.json"
 PUBKEY_FILE = "certification_ed25519.pub.pem"
+REVOCATIONS_FILE = "revoked_certificates.json"
+
+
+def revocations(model_dir: Path) -> dict:
+    path = model_dir.parent / REVOCATIONS_FILE
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def revoke(model_dir: Path, certificate_id: str, by: str, reason: str) -> dict:
+    """Revoke a certificate: from this moment the gate refuses every decision by that model (append-only list)."""
+    revs = revocations(model_dir)
+    if certificate_id in revs:
+        return revs[certificate_id]
+    revs[certificate_id] = {"revoked_at": datetime.now(UTC).replace(microsecond=0).isoformat(), "by": by,
+                            "reason": reason}
+    (model_dir.parent / REVOCATIONS_FILE).write_text(json.dumps(revs, indent=2))
+    return revs[certificate_id]
 
 
 def artifact_sha256(model_dir: Path, scenario: str) -> str:
@@ -63,6 +80,9 @@ def check(model_dir: Path, scenario: str, loaded_sha256: str | None, model_versi
         return False, "certificate signature invalid (tampered or wrong issuer)", body
     if body.get("issuer_key_id") != key_id(public_key):
         return False, "certificate issued by an untrusted key", body
+    rev = revocations(model_dir).get(body.get("certificate_id"))
+    if rev:
+        return False, f"certificate revoked at {rev['revoked_at']} by {rev['by']}: {rev['reason']}", body
     now = now or datetime.now(UTC)
     if datetime.fromisoformat(body["expires_at"]) <= now:
         return False, f"certificate expired at {body['expires_at']}", body

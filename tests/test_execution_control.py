@@ -27,21 +27,6 @@ HIGH = LOW | {"entity_id": "E-HIGH", "age": 88, "length_of_stay": 21, "prior_adm
 H = {k: {"X-API-Key": k} for k in KEYS}
 
 
-@pytest.fixture
-def env(platform, tmp_path, monkeypatch):
-    """An isolated copy of the certified models (so tests can tamper with them) and a fresh ledger."""
-    models = tmp_path / "artifacts" / "models"
-    shutil.copytree(platform["models"], models)
-    shutil.copy(platform["models"].parent / certification.PUBKEY_FILE, models.parent / certification.PUBKEY_FILE)
-    keys = KEYS | {"k-scoped": ["fin.analyst", "analyst"]}
-    path = write_keyfile(tmp_path / "keys.json", keys)
-    entries = json.loads(path.read_text())
-    entries[-1]["scenarios"] = ["finance"]  # credential scoped to finance only
-    path.write_text(json.dumps(entries))
-    monkeypatch.setenv("AIQF_API_KEYS_FILE", str(path))
-    return {"models": models, "tmp": tmp_path, "platform": platform}
-
-
 def client_for(env, ledger_path=None):
     app = create_app(env["models"], str(ledger_path or env["tmp"] / "gov.db"), env["platform"]["reports"])
     return TestClient(app)
@@ -59,7 +44,8 @@ def test_valid_path_releases_with_signed_receipt_that_replays(env):
         rid = r.json()["receipt_id"]
         receipt = c.get(f"/v1/receipts/{rid}", headers=H["k-audit"]).json()
         assert receipt["outcome"] == "released"
-        assert {ch["gate"] for ch in receipt["checks"]} == {"certification", "authority", "policy_lock", "admissibility"}
+        assert {ch["gate"] for ch in receipt["checks"]} == {"certification", "authority", "policy_lock", "admissibility",
+                                                      "fence.policy_lock", "fence.certification", "fence.authority"}
         assert all(ch["passed"] for ch in receipt["checks"])
         assert receipt["operator"]["actor"] == "analyst.jones" and receipt["model"]["certificate_id"].startswith("cert-")
         assert len(receipt["input_sha256"]) == 64 and receipt["policy"]["policy_sha256"]
