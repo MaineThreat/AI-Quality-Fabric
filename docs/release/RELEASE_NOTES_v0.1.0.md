@@ -217,8 +217,11 @@ GitHub Release, together with the files above.
 
 ## 12. Release procedure (owner-approved steps; nothing here is automated)
 
-1. Review PR #1. Its scope is Release 0.1 only. The 0.2 proposal lives on branch
-   `claude/0.2-planning-governed-agents`, for a separate documentation PR after the merge.
+1. Review PR #1. Its scope is Release 0.1 only: the functioning platform, its security controls and the release
+   evidence. Future-plan documents are preserved unchanged on branch `claude/0.2-planning-governed-agents`, which is
+   the source for the roadmap PR after the merge:
+   - `docs/roadmap/0.2-governed-agents-impact-assessment.md`
+   - `docs/roadmap/industry-fabrics.md`
 2. Confirm every required check is green on the PR's final head commit.
 3. The owner approves and merges.
 4. Run the release checks against the resulting `main` commit: ci, trino-integration, integrations.

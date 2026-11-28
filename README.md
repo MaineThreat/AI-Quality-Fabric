@@ -62,7 +62,17 @@ Logs show what happened. The execution gate decides **whether it may happen**. B
 
 Every outcome, released or refused, produces an **Ed25519-signed, hash-chained decision receipt**. Receipts are kept apart from application logs and are replayable from the sealed input and the certified model (`/v1/receipts/{id}/replay`). Certification and receipt signing use separate keys, and verification needs only public keys.
 
-See [docs/governance/execution-control.md](docs/governance/execution-control.md) for the EU AI Act Art. 12 and 14 and ISO/IEC 42001 mapping and the failure paths. [docs/roadmap/industry-fabrics.md](docs/roadmap/industry-fabrics.md) shows how the same control plane governs a financial-risk platform's model registry and recalibration loop.
+See [docs/governance/execution-control.md](docs/governance/execution-control.md) for the EU AI Act Art. 12 and 14 and ISO/IEC 42001 mapping and the failure paths.
+
+**Financial-risk controls in 0.1 (implemented and tested).** The `finance` scenario applies these controls to transaction-fraud scoring:
+
+- **Signed certificates.** Each model version has a signed certificate binding its artifact hash, gate and fairness result, policy and expiry. A model executes only while its certificate is valid.
+- **Drift is not recalibration.** Input drift opens an investigation, never an automatic recalibration. A retrained model is a new version that must pass the release gate and be certified.
+- **Human review.** High-risk scores go to human review, with segregation of duties and receipted approvals.
+- **Governed pathways.** Findings follow merchant-risk and SR 11-7 model-risk review pathways defined as locked policy.
+- **Replayable evidence.** Every decision cites a signed receipt that an examiner can replay.
+
+Connecting these controls to an external financial-risk platform (for example its model registry or recalibration engine) is **not part of Release 0.1**.
 
 ## What the evidence shows, and what it does not
 
@@ -199,7 +209,7 @@ docs/                         architecture, governance & risk assessment, Trino 
 
 ## Next phase
 
-Release assurance comes first ([report](docs/assurance/release-assurance.md)). After that, the industry-configurable Fabric: one core with industry packs ([design note](docs/roadmap/industry-fabrics.md)).
+Release 0.1 is limited to the functioning platform, its security controls and the evidence supporting the release ([release notes](docs/release/RELEASE_NOTES_v0.1.0.md)). Future plans are tracked separately and are not part of this release.
 
 ## Verification status
 
