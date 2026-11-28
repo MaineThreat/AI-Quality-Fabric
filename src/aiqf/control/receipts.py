@@ -23,6 +23,13 @@ from pathlib import Path
 from aiqf.control.signing import Signer, canonical, sha256, verify
 
 GENESIS = "0" * 64
+SCHEMAS = ("main", "rc")  # the only aliases a receipt store is ever addressed by (own connection / ATTACHed)
+
+
+def _schema(schema: str) -> str:
+    if schema not in SCHEMAS:
+        raise ValueError(f"invalid receipt-store schema alias {schema!r}")
+    return schema
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS receipts (
@@ -67,9 +74,10 @@ def _now() -> str:
 
 class ReceiptStore:
     def __init__(self, path: str | Path, signer: Signer):
+        from aiqf.governance.ledger import create_private
+
         self.path = str(path)
-        if self.path != ":memory:":
-            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        create_private(self.path)
         self.signer = signer
         from aiqf.governance.ledger import LockedConnection, use_rollback_journal
 
@@ -99,6 +107,7 @@ class ReceiptStore:
         alias under which the store is ATTACHed to another connection (the execution gate's atomic unit).
         The chain_lock update takes the store's write lock before the chain head is read, so concurrent
         writers through different connections can never fork the chain."""
+        schema = _schema(schema)  # identifiers cannot be bound as parameters: allow-list instead
         signer = self.signer.current()  # one key snapshot for this receipt (rotation-safe)
         body = dict(body)
         body.setdefault("receipt_id", f"rcpt-{uuid.uuid4().hex[:16]}")
@@ -106,28 +115,30 @@ class ReceiptStore:
         body["signer_key_id"] = signer.key_id
         if sealed_input is not None:
             body["input_sha256"] = sha256(canonical(sealed_input))
-        conn.execute(f"UPDATE {schema}.chain_lock SET n = n + 1 WHERE id = 1")
-        row = conn.execute(f"SELECT receipt_hash FROM {schema}.receipts ORDER BY seq DESC LIMIT 1").fetchone()
+        # bandit B608: identifier is an allow-listed alias (_schema); values are bound
+        conn.execute(f"UPDATE {schema}.chain_lock SET n = n + 1 WHERE id = 1")  # nosec B608
+        row = conn.execute(f"SELECT receipt_hash FROM {schema}.receipts ORDER BY seq DESC LIMIT 1").fetchone()  # nosec B608
         prev = row[0] if row else GENESIS
         body["prev_hash"] = prev
         h = sha256(prev.encode() + canonical(body))
         sig = signer.sign(bytes.fromhex(h))
         conn.execute(
-            f"INSERT INTO {schema}.receipts (receipt_id, created_at, action, outcome, scenario, subject, body, prev_hash,"
+            f"INSERT INTO {schema}.receipts (receipt_id, created_at, action, outcome, scenario, subject, body, prev_hash,"  # nosec B608
             " receipt_hash, signature, signer_key_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (body["receipt_id"], body["ended_at"], body["action"], body["outcome"], body.get("scenario"),
              body.get("subject"), canonical(body).decode(), prev, h, sig, signer.key_id))
         if sealed_input is not None:
-            conn.execute(f"INSERT INTO {schema}.sealed_inputs VALUES (?,?,?)",
+            conn.execute(f"INSERT INTO {schema}.sealed_inputs VALUES (?,?,?)",  # nosec B608
                          (body["receipt_id"], body["input_sha256"], canonical(sealed_input).decode()))
         if idempotency is not None:
-            conn.execute(f"INSERT INTO {schema}.idempotency VALUES (?,?,?,?,?)",
+            conn.execute(f"INSERT INTO {schema}.idempotency VALUES (?,?,?,?,?)",  # nosec B608
                          (idempotency[0], idempotency[1], body.get("input_sha256", ""), body["receipt_id"], _now()))
         return body | {"receipt_hash": h, "signature": sig}
 
     @staticmethod
     def idempotent_lookup(conn: sqlite3.Connection, schema: str, key_id: str, idem_key: str) -> dict | None:
-        row = conn.execute(f"SELECT input_sha256, receipt_id FROM {schema}.idempotency WHERE key_id=? AND idem_key=?",
+        schema = _schema(schema)
+        row = conn.execute(f"SELECT input_sha256, receipt_id FROM {schema}.idempotency WHERE key_id=? AND idem_key=?",  # nosec B608
                            (key_id, idem_key)).fetchone()
         return None if row is None else {"input_sha256": row[0], "receipt_id": row[1]}
 

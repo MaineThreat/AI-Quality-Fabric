@@ -3,7 +3,6 @@ the valid path releases with a receipt that replays exactly."""
 
 import json
 import os
-import shutil
 import sqlite3
 from datetime import UTC, datetime, timedelta
 
@@ -85,9 +84,8 @@ def test_expired_certificate_blocks_execution(env):
 def test_certificate_from_an_untrusted_issuer_is_refused(env):
     card = json.loads((env["models"] / "healthcare" / "model_card.json").read_text())
     certification.issue(env["models"], "healthcare", card, Signer.generate())  # forged by another key
-    # issue() also wrote the forger's public key; restore the trusted one
-    trusted = env["platform"]["models"].parent / certification.PUBKEY_FILE
-    shutil.copy(trusted, env["models"].parent / certification.PUBKEY_FILE)
+    # a forger who can write the model tree may also drop their key there: it is not the trust anchor
+    (env["models"].parent / certification.PUBKEY_FILE).write_bytes(Signer.generate().public_pem())
     with client_for(env) as c:
         r = predict(c)
         assert r.status_code == 409 and ("signature invalid" in r.json()["detail"] or "untrusted" in r.json()["detail"])

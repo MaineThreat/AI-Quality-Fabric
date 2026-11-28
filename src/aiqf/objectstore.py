@@ -27,6 +27,8 @@ def _canonical_query(query: dict[str, str] | None) -> str:
 class S3:
     def __init__(self, endpoint: str, access_key: str, secret_key: str, region: str = "us-east-1"):
         self.endpoint = endpoint if "://" in endpoint else f"http://{endpoint}"
+        if urlparse(self.endpoint).scheme not in ("http", "https"):
+            raise ValueError(f"object-store endpoint must be http(s), got {self.endpoint!r}")
         self.host = urlparse(self.endpoint).netloc
         self.access_key, self.secret_key, self.region = access_key, secret_key, region
 
@@ -62,7 +64,8 @@ class S3:
         req = urllib.request.Request(url, data=payload or None, method=method,
                                      headers=self._sign(method, path, payload, query))
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            # bandit B310: scheme restricted to http(s) in __init__
+            with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310
                 return resp.status, resp.read()
         except urllib.error.HTTPError as e:
             if method == "PUT" and path.count("/") == 1 and e.code == 409:  # bucket already exists
@@ -82,7 +85,8 @@ class S3:
         """ListObjectsV2 (first 1000 keys) -> [(key, size)]."""
         body = self._send("GET", f"/{bucket}", query={"list-type": "2", "prefix": prefix})[1]
         ns = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
-        root = ET.fromstring(body)
+        # bandit B314: response of the configured endpoint; expat resolves no external entities
+        root = ET.fromstring(body)  # nosec B314
         return [(c.findtext("s3:Key", namespaces=ns), int(c.findtext("s3:Size", namespaces=ns)))
                 for c in root.findall("s3:Contents", ns)]
 

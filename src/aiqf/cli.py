@@ -62,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     bk.add_argument("--out", default=str(ROOT / "backups"), help="create: parent directory for backups")
     bk.add_argument("--receipts-db", help="default: <models>/../receipts.db")
     bk.add_argument("--by", help="restore: operator performing the restore (recorded in the recovery receipt)")
+    bk.add_argument("--trusted-keyring", help="independent trust anchor (default: the live keyring in the trust dir)")
     ini = sub.add_parser("init-secrets", help="generate all stack credentials (idempotent; --force rotates)")
     ini.add_argument("--force", action="store_true")
     k = sub.add_parser("keys", help="manage hashed API keys")
@@ -148,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
             if not (a.by and a.reason):
                 print("--by and --reason are required with --revoke", file=sys.stderr)
                 return 2
-            rev = certification.revoke(models, a.revoke, a.by, a.reason)
+            rev = certification.revoke(a.revoke, a.by, a.reason)
             ledger.record(a.by, "risk_owner", "certificate.revoked", None, a.revoke, rev)
             print(f"revoked {a.revoke}: the gate refuses every decision by that model from now on")
             return 0
@@ -180,7 +181,9 @@ def main(argv: list[str] | None = None) -> int:
         from aiqf.control.signing import Signer, load_public
 
         key = Path(os.getenv("AIQF_RECEIPT_KEY", ROOT / "secrets" / "receipts" / "receipts_ed25519.pem"))
-        ring_path = Path(a.keyring or os.getenv("AIQF_RECEIPT_KEYRING", key.parent / "receipt_keyring.json"))
+        from aiqf.control import trust as trust_paths
+
+        ring_path = Path(a.keyring) if a.keyring else trust_paths.keyring_path()
         if a.action == "rotate-key":
             old, new = kr.rotate(key, ring_path)
             print(f"rotated receipt key {old} -> {new}; {old} retired (public key kept in {ring_path} so its "
@@ -243,29 +246,33 @@ def main(argv: list[str] | None = None) -> int:
         import os
 
         from aiqf import resilience
-        from aiqf.control.keyring import Keyring
+        from aiqf.control import trust as trust_paths
         from aiqf.control.signing import FileSigner
 
         key = Path(os.getenv("AIQF_RECEIPT_KEY", ROOT / "secrets" / "receipts" / "receipts_ed25519.pem"))
-        ring = Path(os.getenv("AIQF_RECEIPT_KEYRING", key.parent / "receipt_keyring.json"))
+        ring = Path(a.trusted_keyring) if a.trusted_keyring else trust_paths.keyring_path()
         rdb = Path(a.receipts_db or os.getenv("AIQF_RECEIPTS_DB", models.parent / "receipts.db"))
-        if a.action == "create":
-            res = resilience.create(Path(a.out), ledger_path, rdb, models, ring, FileSigner(key))
-            print(json.dumps({k: v for k, v in res.items() if k != "files"}, indent=2))
-            return 0
-        if not a.path:
-            print("the backup directory is required", file=sys.stderr)
-            return 2
-        if a.action == "verify":
-            res = resilience.check(Path(a.path), Keyring.load(ring) if ring.exists() else None)
-            print(json.dumps(res, indent=2))
+        try:
+            if a.action == "create":
+                res = resilience.create(Path(a.out), ledger_path, rdb, models, FileSigner(key), ring)
+                print(json.dumps({k: v for k, v in res.items() if k != "files"}, indent=2))
+                return 0
+            if not a.path:
+                print("the backup directory is required", file=sys.stderr)
+                return 2
+            if a.action == "verify":
+                res = resilience.check(Path(a.path), resilience.load_anchor(ring))
+                print(json.dumps(res, indent=2))
+                return 0 if res["valid"] else 1
+            if not a.by:
+                print("--by is required for restore", file=sys.stderr)
+                return 2
+            res = resilience.restore(Path(a.path), ledger_path, rdb, models, FileSigner(key), a.by, ring)
+            print(json.dumps(res, indent=2, default=str))
             return 0 if res["valid"] else 1
-        if not a.by:
-            print("--by is required for restore", file=sys.stderr)
+        except resilience.TrustAnchorMissing as e:
+            print(f"fail closed: {e}", file=sys.stderr)
             return 2
-        res = resilience.restore(Path(a.path), ledger_path, rdb, models, ring, FileSigner(key), a.by)
-        print(json.dumps(res, indent=2, default=str))
-        return 0 if res["valid"] else 1
     if a.cmd == "keys":
         from aiqf.scenarios import policies
         from aiqf.security import create_key

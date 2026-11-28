@@ -25,4 +25,5 @@ if [ ! -f /out/keystore.p12 ]; then
   cp ca.pem /out/trino.pem
   rm -f ca.p12 server.p12 trino.csr trino.crt ca.pem   # the CA key is not kept: re-run to rotate
 fi
-chmod 644 /out/keystore.p12 /out/trino.pem
+chmod 644 /out/trino.pem                       # public CA certificate
+chown "0:${AIQF_GID:?AIQF_GID not set}" /out/keystore.p12 && chmod 640 /out/keystore.p12   # private key: operator group only

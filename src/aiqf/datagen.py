@@ -178,7 +178,8 @@ def junit_to_frame(xml_path: str | Path, run_id: str) -> pd.DataFrame:
 
     rows = []
     now = datetime.now(UTC).replace(tzinfo=None).replace(microsecond=0)
-    for case in ET.parse(xml_path).getroot().iter("testcase"):
+    # bandit B314: the operator's own JUnit report; expat resolves no external entities
+    for case in ET.parse(xml_path).getroot().iter("testcase"):  # nosec B314
         failed = any(child.tag in ("failure", "error") for child in case)
         skipped = any(child.tag == "skipped" for child in case)
         rows.append(dict(run_id=run_id, suite=case.get("classname", "").split(".")[-1], test_name=case.get("name"),

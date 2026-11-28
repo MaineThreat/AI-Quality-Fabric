@@ -27,6 +27,19 @@ jobs:
         if: always()
         with: { name: unit-test-results, path: "junit-unit.xml\ncoverage.xml" }
 
+  security:
+    name: Static security analysis + dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e . bandit==1.9.4 pip-audit==2.10.1
+      - name: Bandit (fails on any medium+ severity, medium+ confidence finding without a recorded justification)
+        run: bandit -r src scripts -ll -ii
+      - name: Known-vulnerability audit of the resolved dependencies
+        run: pip-audit . --progress-spinner off
+
   model-gate:
     name: Train, evaluate and gate models
     needs: test
@@ -69,11 +82,31 @@ jobs:
           sleep 8
           test "$(docker inspect -f '{{.State.Running}}' nokeys)" = "false"
           docker logs nokeys 2>&1 | grep -q "No API keys configured"
+      - name: Container runs as non-root and cannot modify models, code or trust anchors
+        run: |
+          test "$(docker run --rm --entrypoint id aiqf:local -u)" != "0"
+          docker run --rm --entrypoint sh aiqf:local -c '
+            for p in /app/artifacts/models /app/artifacts/models/healthcare/model.joblib /app/trust \
+                     /app/trust/certification_ed25519.pub.pem /app/src /app/config; do
+              if [ -w "$p" ]; then echo "writable by the service user: $p"; exit 1; fi; done
+            test -w /app/state || { echo "state not writable"; exit 1; }
+            if find /app -perm -o+w -not -type l | grep -q .; then echo "world-writable path in image"; exit 1; fi'
+      - name: Unsafe key permissions refuse start-up (fail closed)
+        run: |
+          mkdir -p /tmp/badkeys && cp secrets/receipts/receipts_ed25519.pem /tmp/badkeys/ && chmod 644 /tmp/badkeys/*.pem
+          docker run -d --name badperm --group-add "$(id -g)" -e AIQF_API_KEYS_FILE=/run/secrets/api_keys.json \
+            -v "$PWD/secrets/api_keys.json:/run/secrets/api_keys.json:ro" -v /tmp/badkeys:/run/secrets/receipts:ro aiqf:local
+          sleep 8
+          test "$(docker inspect -f '{{.State.Running}}' badperm)" = "false"
+          docker logs badperm 2>&1 | grep -q "unsafe permissions"
       - run: |
-          docker run -d --name api -p 127.0.0.1:8000:8000 \
+          docker run -d --name api -p 127.0.0.1:8000:8000 --read-only --tmpfs /tmp \
+            --group-add "$(id -g)" \
             -e AIQF_API_KEYS_FILE=/run/secrets/api_keys.json \
             -v "$PWD/secrets/api_keys.json:/run/secrets/api_keys.json:ro" \
-            -v "$PWD/secrets/receipts:/run/secrets/receipts:ro" aiqf:local
+            -v "$PWD/secrets/receipts:/run/secrets/receipts:ro" \
+            -v "$PWD/secrets/trust/receipt_keyring.json:/app/trust/receipt_keyring.json:ro" \
+            -v aiqf-state:/app/state aiqf:local
       - name: Wait for the API to be ready (fails the job if it never is)
         run: |
           for i in $(seq 1 30); do curl -sf localhost:8000/ready && exit 0; sleep 2; done

@@ -10,6 +10,7 @@ risk review, the gate enforces it on every subsequent decision until that issue 
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from collections.abc import Callable, Iterator
@@ -103,11 +104,25 @@ class Gate:
             self.ledger.attach(self.store.path, "rc")
 
     # ------------------------------------------------------------------ checks
+    def revoked_certificates(self) -> dict:
+        """Monotonic revocation state: the trust-directory list UNION every `certificate.revoked` event on the
+        hash-chained ledger. Deleting or rolling back either source alone cannot reinstate a certificate."""
+        revs = dict(certification.revocations())
+        if self.ledger is not None:
+            for r in self.ledger.db.execute("SELECT subject_id, actor, event_time, payload FROM audit_events "
+                                            "WHERE action='certificate.revoked'"):
+                revs.setdefault(r["subject_id"], {"revoked_at": r["event_time"], "by": r["actor"],
+                                                  "reason": json.loads(r["payload"]).get("reason", "see ledger")})
+        return revs
+
     def check_certification(self, scenario: str, bundle: dict | None) -> tuple[Check, dict | None]:
         if bundle is None:
             return Check("certification", False, f"no model loaded for {scenario}"), None
         ok, why, cert = certification.check(self.model_dir, scenario, self.loaded_sha256.get(scenario),
-                                            bundle["card"]["model_version"], self.cert_public_key)
+                                            bundle["card"]["model_version"], self.cert_public_key,
+                                            revoked=self.revoked_certificates())
+        if ok and bundle.get("model") is None:
+            ok, why = False, f"model was not loaded: {bundle.get('load_refusal', 'unverified at start-up')}"
         return Check("certification", ok, why), cert
 
     def check_authority(self, op: Operator, action: str, scenario: str | None) -> Check:

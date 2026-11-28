@@ -3,6 +3,12 @@
 #   docker compose up -d --build                          core: data, object storage, Trino (TLS + auth), API
 #   docker compose --profile bi --profile orchestration up -d   adds Superset and Airflow
 # All published ports bind to 127.0.0.1. Trino clients use https://localhost:8443 with secrets/trino/trino.pem.
+#
+# Permissions (docs/assurance/threat-model.md section 2): nothing is world-writable or world-readable.
+#   * bootstrap runs as the operator (AIQF_UID:AIQF_GID from `aiqf init-secrets`): models are owned by the
+#     operator, so no service user can change what it executes;
+#   * services read 0640 credentials by joining the operator group (group_add), never via world permissions;
+#   * the API mounts models and trust anchors read-only and writes only ./state (governance + receipt stores).
 name: aiqf
 
 x-s3-env: &s3env
@@ -25,6 +31,9 @@ x-trino-client-env: &trinoclient
   TRINO_CA_FILE: /opt/aiqf/secrets/trino/trino.pem
   TRINO_CREDENTIALS_FILE: /opt/aiqf/secrets/trino_users.local.json
 
+x-operator-group: &operatorgroup
+  - "${AIQF_GID:?run aiqf init-secrets}"
+
 x-trino-health: &trinohealth
   test: ["CMD-SHELL", "curl -sf http://localhost:8080/v1/info | grep -q '\"starting\":false'"]
   interval: 5s
@@ -36,13 +45,21 @@ services:
   bootstrap:
     build: .
     image: aiqf:local
-    user: "0"
+    user: "${AIQF_UID:?run aiqf init-secrets}:${AIQF_GID:?run aiqf init-secrets}"
     command:
       - sh
       - -c
-      - aiqf --data /work/data --models /work/artifacts/models --reports /work/reports --ledger /work/artifacts/governance.db build --if-missing && chmod -R a+rwX /work/data /work/artifacts /work/reports
+      # state/ is shared with the API and Airflow through the operator group (setgid, no world access);
+      # models stay operator-owned 0755/0644 and are mounted read-only everywhere else.
+      - >-
+        mkdir -p /work/state && chmod 2770 /work/state &&
+        aiqf --data /work/data --models /work/artifacts/models --reports /work/reports
+        --ledger /work/state/governance.db build --if-missing &&
+        chmod 0660 /work/state/governance.db
     environment:
+      HOME: /tmp
       AIQF_CERT_SIGNING_KEY: /work/secrets/signing/certification_ed25519.pem   # build-time certification authority
+      AIQF_TRUST_DIR: /work/secrets/trust
     volumes: [ "./:/work" ]
 
   # 2. Operational system of record.
@@ -83,13 +100,16 @@ services:
   trino-certs:
     image: trinodb/trino:476
     user: "0"
-    environment: { TRINO_KEYSTORE_PASSWORD: "${TRINO_KEYSTORE_PASSWORD:?run aiqf init-secrets}" }
+    environment:
+      TRINO_KEYSTORE_PASSWORD: "${TRINO_KEYSTORE_PASSWORD:?run aiqf init-secrets}"
+      AIQF_GID: "${AIQF_GID:?run aiqf init-secrets}"
     entrypoint: ["sh", "/scripts/make-certs.sh"]
     healthcheck: { disable: true }
     volumes: [ "./secrets/trino:/out", "./infra/trino/make-certs.sh:/scripts/make-certs.sh:ro" ]
 
   trino:
     image: trinodb/trino:476
+    group_add: *operatorgroup   # reads the 0640 password file and keystore
     environment: *trinoenv
     ports: [ "127.0.0.1:8443:8443" ]   # TLS only; plain 8080 stays on the private compose network
     volumes:
@@ -105,6 +125,7 @@ services:
 
   trino-worker:
     image: trinodb/trino:476
+    group_add: *operatorgroup
     environment: *trinoenv
     volumes:
       - ./infra/trino/etc:/etc/trino:ro
@@ -116,42 +137,50 @@ services:
 
   trino-init:
     image: trinodb/trino:476
+    group_add: *operatorgroup
     entrypoint: ["sh", "/scripts/init-lake.sh"]
     healthcheck: { disable: true }
     volumes:
       - ./sql/trino:/sql:ro
-      - ./secrets:/secrets:ro
+      - ./secrets/trino_users.local.json:/secrets/trino_users.local.json:ro   # only what it needs
+      - ./secrets/trino:/secrets/trino:ro   # created by trino-certs in the same run: mount the directory
       - ./infra/trino/init-lake.sh:/scripts/init-lake.sh:ro
     depends_on: { trino: { condition: service_healthy } }
 
   # 5. Governed model API + review console + executive dashboard (hashed API keys, fails closed without them).
   api:
-    image: aiqf:local
+    image: aiqf:local            # runs as the image's non-root user 10001
+    group_add: *operatorgroup    # reads 0640 credentials; writes the setgid ./state
+    read_only: true              # container filesystem is immutable; only the mounts below exist for writing
+    tmpfs: [ /tmp ]
     ports: [ "127.0.0.1:8000:8000" ]
     environment:
       # Same governance database, models and data as the pipeline and Airflow (one issue register, one audit
       # chain); survives container re-creation.
-      AIQF_LEDGER: /work/artifacts/governance.db
+      AIQF_LEDGER: /work/state/governance.db
+      AIQF_RECEIPTS_DB: /work/state/receipts.db
       AIQF_MODEL_DIR: /work/artifacts/models
       AIQF_REPORTS_DIR: /work/reports
       AIQF_DATA_DIR: /work/data
       AIQF_API_KEYS_FILE: /run/secrets/api_keys.json
-      # T=0 execution control: runtime receipt key (secret), certification PUBLIC key, separate receipt store
+      # T=0 execution control: runtime receipt key (secret) and the PUBLIC trust anchors, each its own domain
       AIQF_RECEIPT_KEY: /run/secrets/receipts/receipts_ed25519.pem
-      AIQF_CERT_PUBLIC_KEY: /work/artifacts/certification_ed25519.pub.pem
-      AIQF_RECEIPTS_DB: /work/artifacts/receipts.db
+      AIQF_TRUST_DIR: /run/trust
     volumes:
-      - ./artifacts:/work/artifacts
+      - ./artifacts:/work/artifacts:ro       # the service cannot change what it executes
+      - ./state:/work/state                  # the only writable path
       - ./reports:/work/reports:ro
       - ./data:/work/data:ro
       - ./secrets/api_keys.json:/run/secrets/api_keys.json:ro
       - ./secrets/receipts:/run/secrets/receipts:ro   # directory mount: key rotation is visible without restart
+      - ./secrets/trust:/run/trust:ro                 # trust anchors: operator-written, never service-writable
     depends_on: { bootstrap: { condition: service_completed_successfully } }
 
   # --- BI and orchestration (validated by .github/workflows/integrations.yml) -------------
   superset:
     profiles: [ bi ]
     image: apache/superset:4.1.2
+    group_add: *operatorgroup
     ports: [ "127.0.0.1:8088:8088" ]
     environment:
       SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?run aiqf init-secrets}
@@ -161,7 +190,8 @@ services:
     entrypoint: ["sh", "/opt/aiqf/infra/superset/start.sh"]
     volumes:
       - ./infra/superset:/opt/aiqf/infra/superset:ro
-      - ./secrets:/opt/aiqf/secrets:ro
+      - ./secrets/trino_users.local.json:/opt/aiqf/secrets/trino_users.local.json:ro
+      - ./secrets/trino:/opt/aiqf/secrets/trino:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8088/health"]
       interval: 10s
@@ -172,21 +202,28 @@ services:
     profiles: [ orchestration ]
     build: infra/airflow
     image: aiqf-airflow:local
+    user: "10001:0"              # Airflow supports an arbitrary uid with group 0; same service uid as the API
+    group_add: *operatorgroup
     ports: [ "127.0.0.1:8081:8080" ]
     environment:
       <<: *trinoclient
       TRINO_USER: pipeline_svc
       AIQF_BACKEND: trino
       AIQF_ROOT: /opt/aiqf
+      AIQF_LEDGER: /opt/aiqf/state/governance.db
+      AIQF_REPORTS_DIR: /opt/aiqf/state/reports
+      AIQF_TRUST_DIR: /opt/aiqf/secrets/trust
       PYTHONPATH: /opt/aiqf/src
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     command: standalone
     volumes:
       - ./src:/opt/aiqf/src:ro
       - ./config:/opt/aiqf/config:ro
-      - ./secrets:/opt/aiqf/secrets:ro
+      - ./secrets/trino_users.local.json:/opt/aiqf/secrets/trino_users.local.json:ro
+      - ./secrets/trino:/opt/aiqf/secrets/trino:ro
+      - ./secrets/trust:/opt/aiqf/secrets/trust:ro
       - ./airflow/dags:/opt/airflow/dags:ro
-      - ./artifacts:/opt/aiqf/artifacts
-      - ./reports:/opt/aiqf/reports
+      - ./artifacts:/opt/aiqf/artifacts:ro
+      - ./state:/opt/aiqf/state
       - ./data:/opt/aiqf/data:ro
     depends_on: { trino: { condition: service_healthy } }

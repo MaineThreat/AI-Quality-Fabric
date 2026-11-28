@@ -271,7 +271,7 @@ def test_init_secrets_force_rotates_the_receipt_key_instead_of_orphaning_history
     from aiqf.bootstrap import init_secrets
 
     init_secrets(tmp_path)
-    key, ring = tmp_path / "secrets/receipts/receipts_ed25519.pem", tmp_path / "secrets/receipts/receipt_keyring.json"
+    key, ring = tmp_path / "secrets/receipts/receipts_ed25519.pem", tmp_path / "secrets/trust/receipt_keyring.json"
     first = Signer.load(key).key_id
     assert not (tmp_path / "secrets/signing/receipts_ed25519.pem").exists(), "kept apart from the certification key"
     init_secrets(tmp_path)  # idempotent
@@ -281,3 +281,24 @@ def test_init_secrets_force_rotates_the_receipt_key_instead_of_orphaning_history
     assert Signer.load(key).key_id != first and len(doc["keys"]) == 2
     old = next(k for k in doc["keys"] if k["key_id"] == first)
     assert old["retired_at"] and Keyring.load(ring).active() == [Signer.load(key).key_id]
+
+
+def test_init_secrets_leaves_no_credential_world_readable_and_no_anchor_writable(tmp_path):
+    import os
+    import stat
+
+    from aiqf.bootstrap import init_secrets
+
+    init_secrets(tmp_path)
+    sec = tmp_path / "secrets"
+    for p in [*sec.rglob("*"), tmp_path / ".env"]:
+        if p.is_file() and p.parent.name != "trust":
+            assert stat.S_IMODE(p.stat().st_mode) & 0o007 == 0, f"{p} is world-accessible"
+    for p in (sec / "trust").iterdir():
+        assert stat.S_IMODE(p.stat().st_mode) & 0o022 == 0, f"trust anchor {p} is group/world-writable"
+    assert stat.S_IMODE((sec / "signing").stat().st_mode) == 0o700
+    assert stat.S_IMODE((sec / "signing" / "certification_ed25519.pem").stat().st_mode) == 0o600
+    env = dict(line.split("=", 1) for line in (tmp_path / ".env").read_text().splitlines() if "=" in line)
+    assert env["AIQF_UID"] == str(os.getuid()) and env["AIQF_GID"] == str(os.getgid())
+    assert not any(p.name == "certification_ed25519.pem" for p in (sec / "receipts").iterdir())
+

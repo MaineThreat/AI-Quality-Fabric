@@ -8,11 +8,13 @@ verified, and states the limits of each guarantee. Every claim maps to a test in
 
 | Key | Holder | Signs | Private key at runtime? | Public material |
 |---|---|---|---|---|
-| Certification (`secrets/signing/certification_ed25519.pem`) | build / CI | model certificates | **No.** The API image contains only the public key, and the build key is ephemeral. | `artifacts/certification_ed25519.pub.pem` |
-| Receipt (`secrets/receipts/receipts_ed25519.pem`) | API service | decision receipts | Yes, mounted read-only from its own directory | `secrets/receipts/receipt_keyring.json` |
+| Certification (`secrets/signing/certification_ed25519.pem`) | build / CI | model certificates | **No.** The API image contains only the public key, and the build key is ephemeral. | `secrets/trust/certification_ed25519.pub.pem` (in the image: `/app/trust`, outside the model tree) |
+| Receipt (`secrets/receipts/receipts_ed25519.pem`) | API service | decision receipts | Yes, mounted read-only from its own directory (0640, operator group) | `secrets/trust/receipt_keyring.json` |
 
 All signatures are Ed25519 (RFC 8032). A key's id is the first 16 hex characters of SHA-256 over the raw 32-byte
-public key. The receipt key sits in a directory of its own for two reasons:
+public key. Public trust anchors (certification public key, receipt keyring, certificate revocations) live in
+`secrets/trust/`, a separate operator-written domain that every service mounts read-only and that is never inside
+the tree it protects (threat model T2). The receipt key sits in a directory of its own for two reasons:
 - the container mounts that **directory**, so an atomic key replacement is visible without a restart (a
   single-file bind mount pins the old inode);
 - the runtime never sees the certification key.

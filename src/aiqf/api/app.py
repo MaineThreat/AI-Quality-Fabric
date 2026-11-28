@@ -13,6 +13,7 @@ Controls enforced on every request:
 """
 
 
+import io
 import json
 import os
 import time
@@ -21,14 +22,16 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
+import joblib
 import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from aiqf import ml, resolution
+from aiqf import resolution
 from aiqf.control import certification, policy_lock
+from aiqf.control import trust as trust_paths
 from aiqf.control.gate import Check, ExecutionRefused, Gate, Operator, effective_threshold, replay, route, score_records
 from aiqf.control.keyring import EPOCH, Keyring
 from aiqf.control.receipts import ReceiptStore
@@ -96,9 +99,10 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
     else:
         raise ConfigurationError(f"No receipt signing key at {receipt_key}: run `aiqf init-secrets` "
                                  "(decisions cannot be released without signed receipts)")
-    cert_pub_path = Path(os.getenv("AIQF_CERT_PUBLIC_KEY", model_dir.parent / certification.PUBKEY_FILE))
+    # Trust anchors live in their own read-only domain, never inside the model tree they protect.
+    cert_pub_path = trust_paths.cert_public_key_path()
     cert_public = load_public(cert_pub_path) if cert_pub_path.exists() else None
-    keyring_path = Path(os.getenv("AIQF_RECEIPT_KEYRING", receipt_key.parent / "receipt_keyring.json"))
+    keyring_path = trust_paths.keyring_path()
 
     def trust() -> Keyring:
         """The public keyring receipts are verified against (re-read: rotation/revocation apply at once)."""
@@ -108,7 +112,31 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         raise ConfigurationError(f"receipt key {signer.key_id} is not an active key in {keyring_path}: "
                                  "the service would sign receipts no verifier trusts")
     receipts_db = os.getenv("AIQF_RECEIPTS_DB", str(model_dir.parent / "receipts.db"))
+    # Fail closed on permissions that would let another local principal swap a model or a trust anchor, read the
+    # signing key, or read the evidence stores (threat model T1-T3).
+    trust_paths.require_safe(
+        model_dir=model_dir, receipt_key=receipt_key if receipt_key.exists() else None,
+        api_keys=Path(os.environ["AIQF_API_KEYS_FILE"]) if os.getenv("AIQF_API_KEYS_FILE") else None,
+        state_files=tuple(Path(p) for p in (ledger_path, receipts_db) if p != ":memory:"),
+        trust_files=(cert_pub_path, keyring_path, trust_paths.revocations_path()))
     effective_policy = policy_lock.current_hashes()  # the policy this process loaded at start
+
+    def load_verified(k: str) -> tuple[dict | None, str | None]:
+        """Verify-then-load: a model file is unpickled only if its bytes match a valid, trusted, unrevoked
+        certificate - and the bytes unpickled are exactly the bytes that were hashed (no re-read)."""
+        art, card_path = model_dir / k / "model.joblib", model_dir / k / "model_card.json"
+        if not art.exists() or not card_path.exists():
+            return None, None
+        raw = art.read_bytes()
+        digest = sha256(raw)
+        card = json.loads(card_path.read_text())
+        ok, why, _ = certification.check(model_dir, k, digest, card.get("model_version"), cert_public)
+        if not ok:
+            return {"card": card, "model": None, "load_refusal": why}, digest
+        bundle = joblib.load(io.BytesIO(raw))
+        if bundle["card"].get("model_version") != card.get("model_version"):
+            return {"card": card, "model": None, "load_refusal": "artifact and model card disagree"}, digest
+        return bundle, digest
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -116,11 +144,9 @@ def create_app(model_dir: Path | None = None, ledger_path: str | None = None,
         app.state.registry = resolution.Registry(app.state.ledger)
         models, loaded = {}, {}
         for k in SCENARIOS:
-            art = model_dir / k / "model.joblib"
-            if art.exists():
-                raw = art.read_bytes()  # hash exactly the bytes that are loaded
-                loaded[k] = sha256(raw)
-                models[k] = ml.load(model_dir, k)
+            bundle, digest = load_verified(k)
+            if bundle is not None:
+                models[k], loaded[k] = bundle, digest
         app.state.models = models
         app.state.gate = Gate(ReceiptStore(receipts_db, signer), model_dir, access, cert_public, effective_policy,
                               app.state.registry, loaded, ledger=app.state.ledger, credential_active=keystore.active)

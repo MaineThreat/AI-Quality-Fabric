@@ -26,8 +26,9 @@ Each row in §1 and §2 is backed by a test in `tests/test_resilience.py` or `te
 
 ```bash
 aiqf backup create  --out backups/                  # consistent, signed
-aiqf backup verify  backups/bkp-…                   # signature, file hashes, both chains, recorded heads
-aiqf backup restore backups/bkp-… --by ops.oncall   # verify -> preserve damage -> restore -> recovery receipt
+aiqf backup verify  backups/bkp-…                   # against the INDEPENDENT trust anchor (live keyring)
+aiqf backup restore backups/bkp-… --by ops.oncall   # verify -> preserve damage -> restore -> carry revocations
+                                                    # forward -> check INV-1 -> recovery receipt
 ```
 
 - **Consistency.** The governance store and the receipt store are copied at **one instant**. The snapshot holds
@@ -39,6 +40,17 @@ aiqf backup restore backups/bkp-… --by ops.oncall   # verify -> preserve damag
     public receipt keyring.
   - Excluded: private keys and API key hashes, which are restored from the secrets manager (§4).
   - The manifest records a SHA-256 for every file and both chain heads, and is signed by the receipt key.
+- **Independent trust (F3).** A backup never establishes its own trust: verification and restore use the live
+  keyring in `secrets/trust/` (or `--trusted-keyring`); the keyring copy inside a backup is a record only. With no
+  valid independent anchor, create, verify and restore fail closed (CLI exit 2). Integrity (content vs manifest) and
+  authenticity (signature under the external anchor) are reported separately.
+- **INV-1, monotonic security state (F2).** Restore never reduces the restrictions in force before it ran:
+  certificate revocations are merged (live list ∪ backup record ∪ pre-restore ledger), authentic receipt
+  revocations from the pre-restore chain are re-applied, API credentials and the keyring are never touched. The
+  invariant is checked before success is reported (threat model §7).
+- **Run restore on the host as the operator, with the API stopped** (`docker compose stop api airflow`):
+  restore replaces the models, which no service can write. In the setgid `state/` directory the restored stores
+  keep group write so the API (operator group) can use them; then `docker compose start api`.
 - **Restore is refused** if the backup fails verification. A test forges manifest metadata and confirms the live
   estate is left untouched.
 - **Damage is preserved.** The damaged files are moved aside (`*.pre-restore-<timestamp>`) for forensics, never

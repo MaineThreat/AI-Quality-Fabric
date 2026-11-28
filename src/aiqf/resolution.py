@@ -462,9 +462,10 @@ class Registry:
             now = at or datetime.now(UTC)
             recommended = iss["determination"]["recommendations"].get(st["key"], {}).get("option")
             nxt = opt["next"]
-            guard = " AND stage_key=? AND status NOT IN ('resolved','accepted_risk')"
+            guard = " AND stage_key=? AND status NOT IN ('resolved','accepted_risk')"  # constant; values are bound
             if nxt in TERMINAL:
-                cur = self.db.execute("UPDATE issues SET status=?, closed_at=? WHERE issue_id=?" + guard,
+                # bandit B608: constant guard clause; values are bound
+                cur = self.db.execute("UPDATE issues SET status=?, closed_at=? WHERE issue_id=?" + guard,  # nosec B608
                                       (nxt, _ts(now), issue_id, st["key"]))
             elif nxt == "escalate":
                 body = config()["authority"][
@@ -475,13 +476,13 @@ class Registry:
                 contain = min(iss["contain_due"], (now + timedelta(days=sla["contain"])).date().isoformat())
                 correct = min(iss["correct_due"], (now + timedelta(days=sla["correct"])).date().isoformat())
                 cur = self.db.execute(
-                    "UPDATE issues SET escalated=1, severity='critical', authority_body=?, authority_action=?,"
+                    "UPDATE issues SET escalated=1, severity='critical', authority_body=?, authority_action=?,"  # nosec B608
                     " contain_due=?, correct_due=?, status='in_progress' WHERE issue_id=?" + guard,
                     (body["body"], body["action"], contain, correct, issue_id, st["key"]),
                 )
             else:
                 cur = self.db.execute(
-                    "UPDATE issues SET stage_key=?, stage_started_at=?, status='in_progress' WHERE issue_id=?" + guard,
+                    "UPDATE issues SET stage_key=?, stage_started_at=?, status='in_progress' WHERE issue_id=?" + guard,  # nosec B608
                     (nxt, _ts(now), issue_id, st["key"]),
                 )
             if cur.rowcount != 1:

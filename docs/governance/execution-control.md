@@ -96,7 +96,12 @@ The replay report also states whether the locked policy has changed since the re
 | Key | Held by | Used for |
 |---|---|---|
 | Certification key | build / CI only; deleted from the image in the layer that used it | signing model certificates |
-| Receipt key | the running service (its own mounted directory; the service refuses to start without it, or if the keyring does not list it as active) | signing decision receipts |
+| Receipt key | the running service (its own mounted directory; the service refuses to start without it, if the keyring does not list it as active, or if its permissions are unsafe) | signing decision receipts |
+
+Trust anchors (certification public key, receipt keyring, certificate revocations) are a third, operator-written
+domain (`secrets/trust/`, read-only to every service). Model artifacts are verified **before** they are unpickled:
+the bytes on disk must match a valid, trusted, unrevoked certificate, and those same bytes are what is loaded.
+Certificate revocation is the union of the trust-directory list and `certificate.revoked` events on the ledger.
 
 The service can verify certificates but cannot create them. An auditor can verify receipts but cannot create them.
 Canonical form, rotation, revocation and the standalone verifier are specified in

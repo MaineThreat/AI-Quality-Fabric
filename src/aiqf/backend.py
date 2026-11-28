@@ -67,14 +67,15 @@ class LocalBackend:
             t = types.get(csv.stem)
             opts = (", types={" + ", ".join(f"'{c}': '{v}'" for c, v in t.items()) + "}") if t else ""
             self.con.execute(
-                f"CREATE OR REPLACE TABLE pg.ops.{csv.stem} AS SELECT * FROM read_csv_auto('{csv.as_posix()}'{opts})"
+                # bandit B608: table and file names come from the code / generated estate, never from callers
+                f"CREATE OR REPLACE TABLE pg.ops.{csv.stem} AS SELECT * FROM read_csv_auto('{csv.as_posix()}'{opts})"  # nosec B608
             )
         for table in LAKE_TABLES:
             files = sorted((self.data_dir / "lake" / table).glob("*.parquet"))
             if files:
                 paths = ", ".join(f"'{f.as_posix()}'" for f in files)
                 self.con.execute(
-                    f"CREATE OR REPLACE VIEW lake.quality.{table} AS "
+                    f"CREATE OR REPLACE VIEW lake.quality.{table} AS "  # nosec B608
                     f"SELECT * FROM read_parquet([{paths}], union_by_name=true)"
                 )
 

@@ -95,7 +95,7 @@ def test_backup_is_consistent_signed_and_self_verifying(keyed, tmp_path):
         for _ in range(3):
             predict(c, HIGH)
         b = resilience.create(tmp_path / "bk", signer=FileSigner(keyed["key"]), **_paths(keyed))
-    v = resilience.check(tmp_path / "bk" / b["backup_id"])
+    v = resilience.check(tmp_path / "bk" / b["backup_id"], resilience.load_anchor())
     assert v["valid"], v
     assert b["receipts"]["valid"] and b["ledger"]["valid"]
     bdir = tmp_path / "bk" / b["backup_id"]
@@ -105,7 +105,7 @@ def test_backup_is_consistent_signed_and_self_verifying(keyed, tmp_path):
     released = rc.execute("SELECT COUNT(*) FROM receipts WHERE outcome='released'").fetchone()[0]
     assert approvals == 3 and released == 3, "every approval in the backup has its receipt, and vice versa"
     (bdir / "models" / "healthcare" / "model_card.json").write_text("{}")  # tamper with a backed-up file
-    assert not resilience.check(bdir)["valid"]
+    assert not resilience.check(bdir, resilience.load_anchor())["valid"]
 
 
 def test_backup_taken_during_writes_is_never_torn(keyed, tmp_path):
@@ -130,7 +130,7 @@ def test_backup_taken_during_writes_is_never_torn(keyed, tmp_path):
     seen = set()
     for bid in ids:
         d = tmp_path / "bk" / bid
-        assert resilience.check(d)["valid"]
+        assert resilience.check(d, resilience.load_anchor())["valid"]
         a = sqlite3.connect(d / "governance.db").execute("SELECT COUNT(*) FROM approvals").fetchone()[0]
         r = sqlite3.connect(d / "receipts.db").execute(
             "SELECT COUNT(*) FROM receipts WHERE action='predict' AND outcome='released'").fetchone()[0]

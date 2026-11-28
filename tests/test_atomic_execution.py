@@ -74,7 +74,7 @@ def test_certificate_revoked_mid_flight_rolls_back(env):
     with client_for(env) as c:
         before = counts(env)
         c.app.state.gate.before_commit = lambda u: certification.revoke(
-            env["models"], cert["certificate_id"], "model.validation", "post-release defect found")
+            cert["certificate_id"], "model.validation", "post-release defect found")
         r = predict(c, HIGH)
         assert_rolled_back(c, env, before, r, "fence.certification")
         c.app.state.gate.before_commit = None
@@ -217,7 +217,7 @@ def test_revocation_commands(env, tmp_path):
     cert = json.loads((env["models"] / "healthcare" / certification.CERT_FILE).read_text())["certificate"]
     assert main(["--models", str(env["models"]), "--ledger", str(tmp_path / "l.db"), "certify",
                  "--revoke", cert["certificate_id"], "--by", "mv.lee", "--reason", "defect"]) == 0
-    assert cert["certificate_id"] in certification.revocations(env["models"])
+    assert cert["certificate_id"] in certification.revocations()
     with client_for(env) as c:
         assert predict(c).status_code == 401
         assert predict(c, key="k-owner").status_code == 403

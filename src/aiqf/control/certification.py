@@ -8,33 +8,66 @@ certificate is missing, unsigned, expired, issued by an unknown key, or whose ar
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from aiqf.control import policy_lock
+from aiqf.control import policy_lock, trust
 from aiqf.control.signing import Signer, canonical, key_id, sha256, verify
 from aiqf.scenarios import policies
 
 CERT_FILE = "certificate.json"
-PUBKEY_FILE = "certification_ed25519.pub.pem"
-REVOCATIONS_FILE = "revoked_certificates.json"
+PUBKEY_FILE = trust.CERT_PUBLIC_KEY
+REVOCATIONS_FILE = trust.CERT_REVOCATIONS
 
 
-def revocations(model_dir: Path) -> dict:
-    path = model_dir.parent / REVOCATIONS_FILE
+def revocations(path: Path | None = None) -> dict:
+    """The certificate revocation list in the trust directory (never inside the model tree it governs)."""
+    path = path or trust.revocations_path()
     return json.loads(path.read_text()) if path.exists() else {}
 
 
-def revoke(model_dir: Path, certificate_id: str, by: str, reason: str) -> dict:
-    """Revoke a certificate: from this moment the gate refuses every decision by that model (append-only list)."""
-    revs = revocations(model_dir)
+def revoke(certificate_id: str, by: str, reason: str, path: Path | None = None) -> dict:
+    """Revoke a certificate: from this moment the gate refuses every decision by that model.
+
+    Monotonic: entries are only ever added; an existing revocation is never changed or removed."""
+    path = path or trust.revocations_path()
+    revs = revocations(path)
     if certificate_id in revs:
         return revs[certificate_id]
     revs[certificate_id] = {"revoked_at": datetime.now(UTC).replace(microsecond=0).isoformat(), "by": by,
                             "reason": reason}
-    (model_dir.parent / REVOCATIONS_FILE).write_text(json.dumps(revs, indent=2))
+    _atomic_write(path, json.dumps(revs, indent=2))
     return revs[certificate_id]
+
+
+def merge_revocations(incoming: dict, path: Path | None = None) -> list[str]:
+    """Union ``incoming`` into the live list (restore path). Live entries always win; nothing is removed.
+    Returns the certificate ids that were added."""
+    path = path or trust.revocations_path()
+    live = revocations(path)
+    added = [cid for cid in incoming if cid not in live]
+    if added:
+        _atomic_write(path, json.dumps(live | {cid: incoming[cid] for cid in added}, indent=2))
+    return added
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text)
+    os.chmod(tmp, 0o644)  # public, owner-writable only
+    os.replace(tmp, path)
+
+
+def export_public(signer: Signer, path: Path | None = None) -> Path:
+    """Publish the certification public key as a trust anchor (operator / build step, not the pipeline)."""
+    path = path or trust.cert_public_key_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(signer.public_pem())
+    os.chmod(path, 0o644)
+    return path
 
 
 def artifact_sha256(model_dir: Path, scenario: str) -> str:
@@ -62,12 +95,11 @@ def issue(model_dir: Path, scenario: str, card: dict, signer: Signer, now: datet
     }
     doc = {"certificate": body, "signature": signer.sign(canonical(body))}
     (model_dir / scenario / CERT_FILE).write_text(json.dumps(doc, indent=2))
-    (model_dir.parent / PUBKEY_FILE).write_bytes(signer.public_pem())
-    return doc
+    return doc  # the public key is published to the trust directory separately (export_public), never here
 
 
 def check(model_dir: Path, scenario: str, loaded_sha256: str | None, model_version: str | None,
-          public_key, now: datetime | None = None) -> tuple[bool, str, dict | None]:
+          public_key, now: datetime | None = None, revoked: dict | None = None) -> tuple[bool, str, dict | None]:
     """(passed, reason, certificate body) for the T=0 certification gate."""
     path = model_dir / scenario / CERT_FILE
     if not path.exists():
@@ -80,7 +112,7 @@ def check(model_dir: Path, scenario: str, loaded_sha256: str | None, model_versi
         return False, "certificate signature invalid (tampered or wrong issuer)", body
     if body.get("issuer_key_id") != key_id(public_key):
         return False, "certificate issued by an untrusted key", body
-    rev = revocations(model_dir).get(body.get("certificate_id"))
+    rev = (revocations() if revoked is None else revoked).get(body.get("certificate_id"))
     if rev:
         return False, f"certificate revoked at {rev['revoked_at']} by {rev['by']}: {rev['reason']}", body
     now = now or datetime.now(UTC)

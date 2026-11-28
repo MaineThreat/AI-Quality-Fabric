@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import uuid
@@ -69,14 +70,26 @@ def _hash(prev: str, body: dict) -> str:
     return hashlib.sha256((prev + canonical).encode()).hexdigest()
 
 
-def use_rollback_journal(db: sqlite3.Connection) -> None:
-    """Rollback-journal mode: SQLite guarantees atomic commit across ATTACHed database files only outside WAL,
-    and the execution gate commits governance state and its decision receipt as ONE transaction."""
+def use_rollback_journal(db: sqlite3.Connection, schema: str = "main") -> None:
+    """Rollback-journal mode with synchronous=FULL. SQLite commits a transaction that spans ATTACHed database files
+    atomically - including across a crash or power loss - via its super-journal, but ONLY when no file is in WAL
+    or in-memory journal mode and syncs are not disabled. The execution gate relies on this to commit governance
+    state and its decision receipt as one unit (https://www.sqlite.org/atomiccommit.html section 5)."""
     try:
-        if db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
-            db.execute("PRAGMA journal_mode=DELETE")
+        if db.execute(f"PRAGMA {schema}.journal_mode").fetchone()[0].lower() in ("wal", "memory", "off"):
+            db.execute(f"PRAGMA {schema}.journal_mode=DELETE")
     except sqlite3.OperationalError:
         pass  # another connection holds the file; the first opener converts it
+    db.execute(f"PRAGMA {schema}.synchronous=FULL")
+
+
+def create_private(path: str | Path) -> None:
+    """Evidence stores are created without world access (they hold sealed inputs)."""
+    p = Path(path)
+    if str(path) != ":memory:" and not p.exists():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.touch(mode=0o640)
+        os.chmod(p, 0o640)
 
 
 class _Result:
@@ -124,8 +137,7 @@ class Ledger:
 
     def __init__(self, path: str | Path = ":memory:"):
         self.path = str(path)
-        if self.path != ":memory:":
-            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        create_private(self.path)
         self._lock = threading.RLock()
         raw = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=30)
         raw.row_factory = sqlite3.Row
@@ -140,6 +152,8 @@ class Ledger:
         attached = {r[1] for r in self.db.execute("PRAGMA database_list")}
         if alias not in attached:
             self.db.execute(f"ATTACH DATABASE ? AS {alias}", (str(path),))
+            with self._lock:
+                use_rollback_journal(self.db.raw, alias)
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -168,6 +182,7 @@ class Ledger:
     def snapshot(self, target: str | Path) -> Path:
         """Consistent copy of the whole database via SQLite's backup API."""
         target = Path(target)
+        create_private(target)
         dst = sqlite3.connect(target)
         with self._lock:
             self.db.raw.backup(dst)

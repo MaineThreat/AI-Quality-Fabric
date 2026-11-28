@@ -53,10 +53,10 @@ def aiqf_quality_pipeline():
         from aiqf.quality import results_frame, run_checks
 
         results, details = run_checks(TrinoBackend(source="airflow-resolution"), "resolution")
-        registry = resolution.Registry(Ledger(ROOT / "artifacts" / "governance.db"))
+        registry = resolution.Registry(Ledger(os.getenv("AIQF_LEDGER", str(ROOT / "artifacts" / "governance.db"))))
         registry.intake(resolution.extract_findings(results_frame(results), details))
         roadmap = resolution.build_roadmap(registry)
-        resolution.write_outputs(roadmap, ROOT / "reports")
+        resolution.write_outputs(roadmap, Path(os.getenv("AIQF_REPORTS_DIR", str(ROOT / "reports"))))
         return roadmap["summary"]
 
     @task(trigger_rule="all_done")

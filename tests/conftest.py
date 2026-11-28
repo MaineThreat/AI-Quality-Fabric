@@ -10,10 +10,13 @@ import pytest
 _KEYS = Path(tempfile.mkdtemp(prefix="aiqf-test-keys-"))
 os.environ.setdefault("AIQF_CERT_SIGNING_KEY", str(_KEYS / "certification_ed25519.pem"))
 os.environ.setdefault("AIQF_RECEIPT_KEY", str(_KEYS / "receipts_ed25519.pem"))
+os.environ.setdefault("AIQF_TRUST_DIR", str(_KEYS / "trust"))  # trust anchors live outside the model tree
 from aiqf.control import certification  # noqa: E402
 from aiqf.control.signing import Signer  # noqa: E402
 
 Signer.load(os.environ["AIQF_RECEIPT_KEY"], create=True)
+certification.export_public(Signer.load(os.environ["AIQF_CERT_SIGNING_KEY"], create=True))
+SESSION_TRUST = Path(os.environ["AIQF_TRUST_DIR"])
 
 from aiqf.pipeline import build_all  # noqa: E402
 
@@ -44,7 +47,9 @@ def env(platform, tmp_path, monkeypatch):
     """An isolated copy of the certified models (so tests can tamper with them) and a fresh ledger."""
     models = tmp_path / "artifacts" / "models"
     shutil.copytree(platform["models"], models)
-    shutil.copy(platform["models"].parent / certification.PUBKEY_FILE, models.parent / certification.PUBKEY_FILE)
+    trust = tmp_path / "trust"  # per-test trust domain: revocations and keyrings never leak between tests
+    shutil.copytree(SESSION_TRUST, trust)
+    monkeypatch.setenv("AIQF_TRUST_DIR", str(trust))
     from test_execution_control import KEYS
 
     keys = KEYS | {"k-scoped": ["fin.analyst", "analyst"]}
@@ -53,7 +58,7 @@ def env(platform, tmp_path, monkeypatch):
     entries[-1]["scenarios"] = ["finance"]  # credential scoped to finance only
     path.write_text(json.dumps(entries))
     monkeypatch.setenv("AIQF_API_KEYS_FILE", str(path))
-    return {"models": models, "tmp": tmp_path, "platform": platform}
+    return {"models": models, "tmp": tmp_path, "platform": platform, "trust": trust}
 
 
 @pytest.fixture
@@ -66,8 +71,9 @@ def keyed(env, monkeypatch):
     sign = env["tmp"] / "signing"
     key = sign / "receipts_ed25519.pem"
     Signer.load(key, create=True)
-    keyring.register(sign / "receipt_keyring.json", Signer.load(key), keyring.EPOCH)
+    ring = env["trust"] / "receipt_keyring.json"
+    keyring.register(ring, Signer.load(key), keyring.EPOCH)
     monkeypatch.setenv("AIQF_RECEIPT_KEY", str(key))
     keys = KEYS | {"k-scoped": ["fin.analyst", "analyst"], "k-exec": ["cro.adams", "executive"]}
     write_keyfile(env["tmp"] / "keys.json", keys)
-    return env | {"key": key, "ring": sign / "receipt_keyring.json"}
+    return env | {"key": key, "ring": ring}
