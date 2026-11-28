@@ -143,3 +143,28 @@ test("a scoped or invalid credential cannot open the executive dashboard", async
   assert.equal(await page.locator("#tiles .tile").count(), 0);
   await page.close();
 });
+
+test("verification console shows released and refused decisions with their checks, and verifies the chain", async () => {
+  const idem = { "Idempotency-Key": "e2e-verify-" + Date.now() };
+  const post = (body) => fetch(BASE + "/v1/healthcare/predict", { method: "POST", headers: { "Content-Type": "application/json", "X-API-Key": key("analyst"), ...idem }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, json: await r.json() }));
+  const ok = await post({ records: [{ ...HIGH, entity_id: "E2E-V-" + Date.now() }] });
+  const refused = await post({ records: [{ ...HIGH, entity_id: "E2E-V-OTHER" }] });
+  assert.equal(ok.status, 200); assert.equal(refused.status, 409);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const errors = []; page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(BASE + "/verification");
+  assert.equal(await page.locator("tr[data-id]").count(), 0, "no data without a credential");
+  await page.getByLabel("API key").fill(key("auditor"));
+  await page.getByRole("button", { name: "Load" }).click();
+  await page.locator(`tr[data-id="${ok.json.receipt_id}"]`).click();
+  await page.getByRole("table", { name: "Replay" }).waitFor();
+  const checks = await page.getByRole("table", { name: "Gate checks" }).innerText();
+  for (const g of ["certification", "authority", "policy_lock", "admissibility", "fence.policy_lock", "fence.certification", "fence.authority"]) assert.match(checks, new RegExp(g.replace(".", "\\.")));
+  assert.doesNotMatch(checks, /fail/);
+  await page.locator(`tr[data-id="${refused.json.receipt_id}"]`).click();
+  await page.getByText("replay_protection").waitFor();
+  await page.getByRole("button", { name: "Verify receipt chain" }).click();
+  assert.match(await page.getByTestId("chain").innerText(), /receipt chain verified/);
+  assert.deepEqual(errors, []);
+  await page.close();
+});

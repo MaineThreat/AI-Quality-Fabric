@@ -304,7 +304,9 @@ def replay(store: ReceiptStore, receipt_id: str, model_dir: Path, trust) -> dict
     sealed = store.sealed_input(receipt_id)
     report["input_hash_valid"] = sealed is None or sha256(canonical(sealed["input"])) == r.get("input_sha256")
     st = policy_lock.status()
-    report["policy_unchanged_since"] = st.get("policy_sha256") == (r.get("policy") or {}).get("policy_sha256")
+    recorded_policy = (r.get("policy") or {}).get("policy_sha256")
+    # Only meaningful when the decision recorded the policy it was judged under (a refusal before validation did not)
+    report["policy_unchanged_since"] = None if recorded_policy is None else st.get("policy_sha256") == recorded_policy
     # Re-run the pure authority check against the policy in force (valid only if the policy is unchanged).
     if r["action"] == "predict" and r["outcome"] == "released" and sealed is not None:
         sc = SCENARIOS[r["scenario"]]

@@ -22,6 +22,7 @@ th { font-size: 12px; color: var(--ink-2); font-weight: 600; }
 .badge { display:inline-block; font-size:12px; font-weight:600; border-radius:999px; padding:1px 9px; }
 .ok { color: var(--good); background: var(--good-bg); } .no { color: var(--bad); background: var(--bad-bg); }
 .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; word-break: break-all; }
+td.when { white-space: nowrap; word-break: normal; }
 .muted { color: var(--ink-2); }
 tr.pick { cursor: pointer; } tr.pick:hover, tr.sel { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .grid { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap:12px; }
@@ -68,7 +69,7 @@ async function load() {
       Object.entries(st.certification).map(([k, c]) => `<tr><td>${esc(k)}</td><td>${badge(c.passed, "certified", "blocked")}</td><td class="muted">${esc(c.detail)}<br><span class="mono">${esc(c.certificate_id || "")}</span></td><td>${(st.runtime_constraints[k] || []).map((x) => esc(x.type)).join(", ") || "<span class=muted>none</span>"}</td></tr>`).join("")
     }</tbody></table><p>Policy lock: ${badge(st.policy_lock.passed, "in force", "drift")} <span class="muted">${esc(st.policy_lock.detail)}</span></p>`;
     const rs = await api("/v1/receipts?limit=25");
-    $("receipts").innerHTML = rs.map((r) => `<tr class="pick" data-id="${esc(r.receipt_id)}"><td>${badge(r.outcome === "released", "released", r.outcome)}</td><td>${esc(r.action)}</td><td>${esc(r.scenario || "-")}</td><td>${esc(r.operator?.actor)}</td><td class="mono">${esc((r.ended_at || "").slice(0, 19).replace("T", " "))}</td></tr>`).join("");
+    $("receipts").innerHTML = rs.map((r) => `<tr class="pick" data-id="${esc(r.receipt_id)}"><td>${badge(r.outcome === "released", "released", r.outcome)}</td><td>${esc(r.action)}</td><td>${esc(r.scenario || "-")}</td><td>${esc(r.operator?.actor)}</td><td class="mono when">${esc((r.ended_at || "").slice(0, 19).replace("T", " "))}</td></tr>`).join("");
   } catch (e) { fail(e); }
 }
 async function show(id) {
@@ -77,7 +78,11 @@ async function show(id) {
   try {
     const [r, rep] = await Promise.all([api(`/v1/receipts/${encodeURIComponent(id)}`), api(`/v1/receipts/${encodeURIComponent(id)}/replay`)]);
     const checks = (r.checks || []).map((c) => `<tr><td>${badge(c.passed, "pass", "fail")}</td><td>${esc(c.gate)}</td><td class="muted">${esc(c.detail)}</td></tr>`).join("");
-    const replayRows = Object.entries(rep).filter(([, v]) => typeof v === "boolean").map(([k, v]) => `<tr><td>${badge(k === "revoked" ? !v : v, k === "revoked" ? "not revoked" : "yes", k === "revoked" ? "revoked" : "no")}</td><td colspan="2">${esc(k.replaceAll("_", " "))}</td></tr>`).join("");
+    const LABEL = { signature_valid: "Ed25519 signature verifies", signing_key_valid: "signing key valid at signing time",
+      revoked: "receipt revocation status", hash_valid: "receipt hash recomputes", input_hash_valid: "sealed input matches its hash",
+      policy_unchanged_since: "policy in force unchanged since the decision", model_artifact_matches: "model artifact matches the certified hash",
+      scores_match: "scores reproduce exactly", decisions_match: "routing decisions reproduce", replay_verified: "evidence replay verified" };
+    const replayRows = Object.entries(rep).filter(([, v]) => typeof v === "boolean").map(([k, v]) => `<tr><td>${badge(k === "revoked" ? !v : v, k === "revoked" ? "not revoked" : "yes", k === "revoked" ? "revoked" : "no")}</td><td colspan="2">${esc(LABEL[k] || k.replaceAll("_", " "))}</td></tr>`).join("");
     $("detail").innerHTML = `<p>${badge(r.outcome === "released", "RELEASED", r.outcome.toUpperCase())} <b>${esc(r.action)}</b> · ${esc(r.scenario || "-")}</p>
       <dl><dt>Receipt</dt><dd class="mono">${esc(r.receipt_id)}</dd><dt>Operator</dt><dd>${esc(r.operator?.actor)} (${esc(r.operator?.role)}, key ${esc(r.operator?.key_id)})</dd>
       <dt>Signer key</dt><dd class="mono">${esc(r.signer_key_id)}</dd><dt>Receipt hash</dt><dd class="mono">${esc(r.receipt_hash)}</dd><dt>Previous</dt><dd class="mono">${esc(r.prev_hash)}</dd></dl>
