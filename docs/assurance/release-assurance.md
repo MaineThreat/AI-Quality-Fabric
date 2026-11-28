@@ -129,3 +129,20 @@ Prompted by an execution-boundary governance pattern (enforcement at the moment 
 | Container: refuses to start without a receipt key; certifies at build with an ephemeral key (no private key in the image); `aiqf policy check` in the build | verified locally |
 | Live: decision released with a receipt; seeded "suspend auto-clear" enforced; replay re-derived identical scores and decisions; chain valid | verified locally against the image and the compose stack (MinIO); CI repeats the replay on every push |
 | Defect found by the container build | `cryptography` used but not declared as a dependency: fixed |
+
+## Addendum: Release 0.1 candidate (security closure and assurance)
+
+Since the addendum above, the following were completed, each with executed evidence:
+
+| Area | Result | Evidence |
+|---|---|---|
+| Atomic execution | Check → act → fence → receipt → COMMIT in one transaction across both stores; idempotency; live revocation; crash before commit leaves nothing | `tests/test_atomic_execution.py`, `test_process_killed_inside_the_unit_leaves_no_partial_state` |
+| Cryptographic assurance | Strict canonical form; keyring, rotation, compromise and receipt revocation; standalone verifier | `tests/test_crypto_assurance.py`, [cryptographic-assurance.md](cryptographic-assurance.md) |
+| Resilience | Signed consistent backups; restore drill; fail closed on storage failure | `tests/test_resilience.py`, [operational-resilience.md](operational-resilience.md) |
+| Security review | Scope enforced on reads; route-inventory auth test. Findings F1–F3 closed and mutation-checked | `tests/test_security_review.py`, `tests/test_security_closure.py`, [threat-model.md](threat-model.md) |
+| Static analysis | bandit: 37 raw findings, none High; medium+ triaged with justifications in the code (the schema alias was additionally allow-listed). pip-audit: no known vulnerabilities | CI `security` job |
+| Visual assurance | Diagrams generated and checked for overflow in CI. Screenshots taken from the running deployment, with a manifest | `docs/img/release-0.1/MANIFEST.json` |
+
+**Recommendation:** ready for **independent review** as release candidate 0.1.0. Tag only after review approval
+and green required checks. Production use is out of scope: see the
+[release notes §7](../release/RELEASE_NOTES_v0.1.0.md#7-known-limitations).

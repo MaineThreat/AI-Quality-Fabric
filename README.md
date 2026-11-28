@@ -112,7 +112,7 @@ Tests assert that every one of these is detected.
 pip install -e ".[dev]"
 aiqf init-secrets   # generates every credential; nothing ships with a default
 aiqf build          # data → gated models (incl. fairness) → scoring → quality → oversight → evidence → dashboard
-pytest              # 113 tests
+pytest              # 198 tests (+14 live Trino tests with -m trino)
 make serve          # API on 127.0.0.1:8000 with the generated hashed keys: /docs · /review · /dashboard
 ```
 
@@ -201,21 +201,20 @@ Release assurance comes first ([report](docs/assurance/release-assurance.md)). A
 
 ## Verification status
 
-Full method, evidence and the disposition of every review finding: **[docs/assurance/release-assurance.md](docs/assurance/release-assurance.md)**.
+**Release 0.1.0 candidate:** [release notes](docs/release/RELEASE_NOTES_v0.1.0.md) · [threat model](docs/assurance/threat-model.md) · [release assurance](docs/assurance/release-assurance.md) · [visual evidence](docs/img/release-0.1/) (captured from the running deployment, with a hash manifest).
 
 | Component | Evidence | Status |
 |---|---|---|
-| Lint, unit/API/SQL/fairness/security/governance/execution tests | `pytest` (113) in CI | ✅ |
-| Model release gate (performance, calibration, representativeness, fairness) | CI `model-gate` job; fails the pipeline (`pipefail`) | ✅ |
-| Container fails closed without keys; demo keys rejected | CI `e2e` job | ✅ |
-| Playwright browser tests against the container | CI `e2e` job | ✅ |
-| Trino 476 (TLS, auth, coordinator + worker) on **MinIO** RELEASE.2025-04-22T22-12-26Z, built from source | CI `trino-integration` (minio), 14 tests | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993616) |
-| Same suite on **SeaweedFS** 3.80, a different S3 implementation | CI `trino-integration` (seaweedfs) | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993616) |
-| Superset → Trino (SQL Lab, federation, masking, denials) | CI `integrations` (superset) + `scripts/check_superset.py` | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993544) |
-| Airflow DAG run with asserted task outcomes | CI `integrations` (airflow) + `scripts/check_airflow_log.py` | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993544) |
-| T=0 execution control (14 failure/valid-path tests; live receipt replay in CI) | `tests/test_execution_control.py`, CI `e2e` | ✅ |
-| Independent full-branch code review | 24 findings, all fixed, with regression tests | ✅ [report](docs/assurance/release-assurance.md) |
-| Mermaid flowcharts in `decision-pathways.md` | generated from policy, not rendered or checked | ⚠️ |
-| Production readiness (scale, HA, backup, SSO, secrets manager, real data) | not in scope | ❌ not established |
+| Unit / API / SQL / governance / execution / crypto / resilience / security tests | `pytest` (198) in CI | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46109013887) |
+| Static analysis + dependency audit | CI `security` job (bandit medium+ gate, pip-audit) | ✅ |
+| Model release gate; generated diagrams and DDL match their sources | CI `model-gate` | ✅ |
+| Container: non-root, read-only FS, models/trust not writable, unsafe key refused, live receipt replay | CI `e2e` | ✅ |
+| Playwright (7 tests) + diagram overflow check (9 diagrams) against the container | CI `e2e` | ✅ |
+| Trino 476 on **MinIO** (built from source) and, separately, **SeaweedFS** | CI `trino-integration`, 14 tests each | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46109013894) |
+| Superset → Trino; Airflow DAG with asserted task outcomes | CI `integrations` | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46109013891) |
+| Atomic execution (TOCTOU), replay protection, crash-before-commit | `test_atomic_execution.py`, `test_security_closure.py` | ✅ |
+| Security review findings F1-F3 (permissions, revocation rollback, backup self-trust) | closed, mutation-checked regression tests | ✅ [threat model §9](docs/assurance/threat-model.md#9-security-review-findings-closure) |
+| Backup → revocation → restore drill on the hardened deployment (INV-1) | recorded output + screenshots 06-08 | ✅ |
+| Power loss during COMMIT, HA, scale, HSM/KMS, external chain anchoring, real data | not tested / not implemented | ❌ not established |
 
-All data is synthetic. Thresholds and regulatory mappings are illustrative engineering interpretations, not legal or compliance advice.
+All data is synthetic. Fairness and performance results demonstrate method, not real-world validation. Thresholds and regulatory mappings are illustrative engineering interpretations, not legal or compliance advice. This is an advanced prototype / release-candidate foundation, not a production system.
