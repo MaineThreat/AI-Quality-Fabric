@@ -217,16 +217,20 @@ Release 0.1 is limited to the functioning platform, its security controls and th
 
 | Component | Evidence | Status |
 |---|---|---|
-| Unit / API / SQL / governance / execution / crypto / resilience / security tests | `pytest` (198) in CI | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46109013887) |
+| Unit / API / SQL / governance / execution / crypto / resilience / security tests | `pytest` (198) in CI | ✅ [run](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46109013887) |
 | Static analysis + dependency audit | CI `security` job (bandit medium+ gate, pip-audit) | ✅ |
 | Model release gate; generated diagrams and DDL match their sources | CI `model-gate` | ✅ |
 | Container: non-root, read-only FS, models/trust not writable, unsafe key refused, live receipt replay | CI `e2e` | ✅ |
 | Playwright (7 tests) + diagram overflow check (9 diagrams) against the container | CI `e2e` | ✅ |
-| Trino 476 on **MinIO** (built from source) and, separately, **SeaweedFS** | CI `trino-integration`, 14 tests each | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46109013894) |
-| Superset → Trino; Airflow DAG with asserted task outcomes | CI `integrations` | ✅ [run](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46109013891) |
+| Trino 476 on **MinIO** (built from source) and, separately, **SeaweedFS** | CI `trino-integration`, 14 tests each | ✅ [run](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46109013894) |
+| Superset → Trino; Airflow DAG with asserted task outcomes | CI `integrations` | ✅ [run](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46109013891) |
 | Atomic execution (TOCTOU), replay protection, crash-before-commit | `test_atomic_execution.py`, `test_security_closure.py` | ✅ |
 | Security review findings F1-F3 (permissions, revocation rollback, backup self-trust) | closed, mutation-checked regression tests | ✅ [threat model §9](docs/assurance/threat-model.md#9-security-review-findings-closure) |
 | Backup → revocation → restore drill on the hardened deployment (INV-1) | recorded output + screenshots 06-08 | ✅ |
 | Power loss during COMMIT, HA, scale, HSM/KMS, external chain anchoring, real data | not tested / not implemented | ❌ not established |
 
 All data is synthetic. Fairness and performance results demonstrate method, not real-world validation. Thresholds and regulatory mappings are illustrative engineering interpretations, not legal or compliance advice. This is an advanced prototype / release-candidate foundation, not a production system.
+
+## Licence
+
+[MIT](LICENSE). Third-party components keep their own licences. In particular, MinIO is built from its upstream source inside the Docker image (`infra/minio/Dockerfile`) and is licensed under the GNU AGPL v3. It is a separate program used at runtime, not part of this repository's code.

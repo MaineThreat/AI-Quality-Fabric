@@ -5,6 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "aiqf"
 version = "0.1.0"
+license = { text = "MIT" }
 description = "Enterprise Data Intelligence & AI Quality Fabric - federated data quality, governed ML and audit evidence on Trino"
 requires-python = ">=3.11"
 dependencies = [

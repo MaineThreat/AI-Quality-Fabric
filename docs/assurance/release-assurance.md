@@ -28,11 +28,11 @@ This report records how the release was checked, not just whether the tests pass
 
 | Workflow | Commit | Run | Result |
 |---|---|---|---|
-| `ci`: lint, 78 unit/API tests (98 after the review fixes), model gate, container fail-closed, demo key rejected, 4 Playwright tests | `b245fbb` | [46073544042](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544042) | ✅ success |
-| `trino-integration`: **MinIO** RELEASE.2025-04-22T22-12-26Z (built from source) | `b245fbb` | [46073544117](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544117) | ✅ success (job "Trino on minio") |
-| `trino-integration`: **SeaweedFS** 3.80 | `b245fbb` | [46073544117](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544117) | ✅ success (job "Trino on seaweedfs") |
-| `integrations`: Superset and Airflow | `b245fbb` | [46073544142](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46073544142) | ✅ success, but see note ¹ |
-| all three, after the review fixes | `b0d3f7f` | ci [46075993781](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993781) · trino [46075993616](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993616) · integrations [46075993544](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46075993544) | ✅ all three success (authoritative: `pipefail` active) |
+| `ci`: lint, 78 unit/API tests (98 after the review fixes), model gate, container fail-closed, demo key rejected, 4 Playwright tests | `b245fbb` | [46073544042](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46073544042) | ✅ success |
+| `trino-integration`: **MinIO** RELEASE.2025-04-22T22-12-26Z (built from source) | `b245fbb` | [46073544117](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46073544117) | ✅ success (job "Trino on minio") |
+| `trino-integration`: **SeaweedFS** 3.80 | `b245fbb` | [46073544117](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46073544117) | ✅ success (job "Trino on seaweedfs") |
+| `integrations`: Superset and Airflow | `b245fbb` | [46073544142](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46073544142) | ✅ success, but see note ¹ |
+| all three, after the review fixes | `b0d3f7f` | ci [46075993781](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46075993781) · trino [46075993616](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46075993616) · integrations [46075993544](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46075993544) | ✅ all three success (authoritative: `pipefail` active) |
 
 ¹ Before the review, workflow steps ran without `pipefail`, so `check | tee` could not fail a job. The `b245fbb` Airflow result is therefore not conclusive on its own. The `b0d3f7f` runs are the authoritative evidence, and the same check was also run locally (below).
 

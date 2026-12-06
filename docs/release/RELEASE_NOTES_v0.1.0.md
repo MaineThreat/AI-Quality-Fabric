@@ -194,9 +194,9 @@ All green on `8bc7554` (the last code change before these notes; later commits a
 
 | Workflow | Jobs | Run |
 |---|---|---|
-| ci | security (bandit, pip-audit) · lint + 198 tests · model gate + diagram/DDL drift · container posture + 7 browser tests + diagram visual check | [46109013887](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46109013887) |
-| trino-integration | MinIO and SeaweedFS, 14 live tests each | [46109013894](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46109013894) |
-| integrations | Superset check · Airflow DAG with asserted task outcomes | [46109013891](https://github.com/MaineThreat/Meme-Coin-Bot/actions/runs/46109013891) |
+| ci | security (bandit, pip-audit) · lint + 198 tests · model gate + diagram/DDL drift · container posture + 7 browser tests + diagram visual check | [46109013887](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46109013887) |
+| trino-integration | MinIO and SeaweedFS, 14 live tests each | [46109013894](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46109013894) |
+| integrations | Superset check · Airflow DAG with asserted task outcomes | [46109013891](https://github.com/MaineThreat/AI-Quality-Fabric/actions/runs/46109013891) |
 
 One earlier red (`c15eab8`, ci): the new diagram visual check caught a pathway subtitle overflowing on the runner's fonts; fixed in `8bc7554`.
 
