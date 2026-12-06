@@ -21,7 +21,7 @@ The platform is demonstrated in three regulated domains:
 
 | Deliverable | Where | Proof |
 |---|---|---|
-| **Working automated QA project** | `tests/` (pytest: API contract, SQL, ML, fairness, security, execution control, governance, infra drift); `e2e/` (Playwright); `scripts/check_*.py` | 113 unit/API tests · 14 live-Trino integration tests · 4 browser tests · Superset and Airflow integration checks |
+| **Working automated QA project** | `tests/` (pytest: API contract, SQL, ML, fairness, security, execution control, governance, infra drift); `e2e/` (Playwright); `scripts/check_*.py` | 198 unit/API tests · 28 live-Trino integration tests (14 each on MinIO and SeaweedFS) · 7 browser tests · Superset and Airflow integration checks |
 | **Tested ML API with CI/CD** | `src/aiqf/api/` (FastAPI); `.github/workflows/` | lint → tests → **model release gate (incl. fairness)** → container + Playwright → Trino on MinIO and SeaweedFS → Superset / Airflow |
 | **Enterprise AI architecture diagram** | [`docs/architecture.svg`](docs/architecture.svg) | Every box maps to code in this repo |
 | **AI governance & risk assessment** | [`docs/governance/ai-risk-assessment.md`](docs/governance/ai-risk-assessment.md), [`fairness-evaluation.md`](docs/governance/fairness-evaluation.md) | NIST AI RMF structure; risk register with controls linked to code and tests; fairness method and limits; honest gaps |
