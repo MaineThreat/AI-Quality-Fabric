@@ -1,0 +1,25 @@
+{
+  "rootGroups": [
+    {
+      "name": "global",
+      "softMemoryLimit": "80%",
+      "hardConcurrencyLimit": 40,
+      "maxQueued": 200,
+      "schedulingPolicy": "weighted",
+      "subGroups": [
+        { "name": "pipelines",  "softMemoryLimit": "40%", "hardConcurrencyLimit": 8,  "maxQueued": 50,  "schedulingWeight": 4 },
+        { "name": "dashboards", "softMemoryLimit": "30%", "hardConcurrencyLimit": 10, "maxQueued": 100, "schedulingWeight": 3 },
+        { "name": "ml",         "softMemoryLimit": "20%", "hardConcurrencyLimit": 4,  "maxQueued": 20,  "schedulingWeight": 2 },
+        { "name": "adhoc",      "softMemoryLimit": "10%", "hardConcurrencyLimit": 3,  "maxQueued": 10,  "schedulingWeight": 1 }
+      ]
+    },
+    { "name": "admin", "softMemoryLimit": "100%", "hardConcurrencyLimit": 5, "maxQueued": 10 }
+  ],
+  "selectors": [
+    { "user": "platform_admin", "group": "admin" },
+    { "user": "ml_service", "group": "global.ml" },
+    { "source": "(airflow|aiqf).*", "group": "global.pipelines" },
+    { "source": "(superset|dashboard).*", "group": "global.dashboards" },
+    { "group": "global.adhoc" }
+  ]
+}

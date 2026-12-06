@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1150" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif"><title>Enterprise Data Intelligence and AI Quality Fabric - Release 0.1 reference architecture</title><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f3a5f"/></marker><marker id="o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c0561b"/></marker><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d32"/></marker><marker id="p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6b3fa0"/></marker><style>
+  .t{font-size:22px;font-weight:700;fill:#10233f}.st{font-size:13px;fill:#4a5568}
+  .h{font-size:12px;font-weight:700;fill:#10233f;letter-spacing:.06em}
+  .hb{font-size:12px;font-weight:700;fill:#1e5aa8;letter-spacing:.05em}
+  .ho{font-size:12px;font-weight:700;fill:#c0561b;letter-spacing:.05em}
+  .hg{font-size:12px;font-weight:700;fill:#2e7d32;letter-spacing:.05em}
+  .hp{font-size:12px;font-weight:700;fill:#6b3fa0;letter-spacing:.05em}
+  .b{font-size:12.5px;font-weight:600;fill:#10233f}.s{font-size:11px;fill:#4a5568}
+  .m{font-size:11px;fill:#4a5568;font-family:ui-monospace,Menlo,Consolas,monospace}
+  .bw{font-size:12.5px;font-weight:700;fill:#ffffff}.sw{font-size:11px;fill:#dbe6f5}
+  .panel{fill:#f3f6fb;stroke:#c9d5e6}.box{fill:#fff;stroke:#2a5a9a;stroke-width:1.3}
+  .pill{fill:#fff;stroke:#9fb6d6}.ci{fill:#fdf1e9;stroke:#e6b48f}.cibox{fill:#fff;stroke:#c0561b;stroke-width:1.3}
+  .gov{fill:#eef6ee;stroke:#a8cfa9}.exec{fill:#eef1fb;stroke:#8fa3d6}.xbox{fill:#fff;stroke:#1e3a8a;stroke-width:1.4}
+  .commit{fill:#1e3a8a;stroke:#1e3a8a}.trust{fill:#f5effb;stroke:#c3a6e0}.tbox{fill:#fff;stroke:#6b3fa0;stroke-width:1.3}
+  .flow{stroke:#1f3a5f;stroke-width:1.6;fill:none}.flowo{stroke:#c0561b;stroke-width:1.6;fill:none}
+  .flowg{stroke:#2e7d32;stroke-width:1.6;fill:none;stroke-dasharray:5 4}.flowp{stroke:#6b3fa0;stroke-width:1.6;fill:none}
+</style></defs><rect width="1200" height="1150" fill="#ffffff"/>
+<text class="t" x="28" y="40">Enterprise Data Intelligence &amp; AI Quality Fabric</text>
+<text class="st" x="28" y="62">Release 0.1 · governed execution foundation · healthcare quality · financial risk · supplier quality</text>
+<g data-panel="ENTERPRISE DATA SOURCES · FEDERATED, NO WAREHOUSE CONSOLIDATION"><rect class="panel" x="20" y="80" width="860" height="150" rx="10"/><text class="h" x="36" y="102">ENTERPRISE DATA SOURCES · FEDERATED, NO WAREHOUSE CONSOLIDATION</text></g>
+<g data-card="PostgreSQL (system of record)"><rect class="box" x="36.0" y="114" width="269.3" height="80" rx="8"/><text class="b" x="48.0" y="137">PostgreSQL (system of record)</text><text class="m" x="48.0" y="154">ops.hc_encounters</text><text class="m" x="48.0" y="168">ops.fin_transactions</text><text class="m" x="48.0" y="182">ops.mfg_supplier_lots</text></g>
+<g data-card="Object storage (MinIO / S3)"><rect class="box" x="315.3" y="114" width="269.3" height="80" rx="8"/><text class="b" x="327.3" y="137">Object storage (MinIO / S3)</text><text class="s" x="327.3" y="154">Parquet lake: predictions,</text><text class="s" x="327.3" y="168">evaluations, quality results,</text><text class="s" x="327.3" y="182">audit events, test results</text></g>
+<g data-card="Engineering evidence"><rect class="box" x="594.7" y="114" width="269.3" height="80" rx="8"/><text class="b" x="606.7" y="137">Engineering evidence</text><text class="s" x="606.7" y="154">JUnit reports from CI</text><text class="s" x="606.7" y="168">model cards + lineage hashes</text><text class="s" x="606.7" y="182">policy-as-code (TOML)</text></g>
+<text class="s" x="36" y="216">Further connectors (Kafka, MongoDB, Elasticsearch, Iceberg) are design options - not configured in Release 0.1.</text>
+<g data-panel="TRINO · FEDERATED SQL (connect · query · join · aggregate)"><rect class="panel" x="20" y="244" width="860" height="130" rx="10"/><text class="h" x="36" y="266">TRINO · FEDERATED SQL (connect · query · join · aggregate)</text></g>
+<g data-card="Coordinator + worker"><rect class="pill" x="36.0" y="278" width="269.3" height="40" rx="8"/><text class="b" x="46.0" y="299">Coordinator + worker</text></g>
+<g data-card="Catalogs: pg · lake · system"><rect class="pill" x="315.3" y="278" width="269.3" height="40" rx="8"/><text class="b" x="325.3" y="299">Catalogs: pg · lake · system</text></g>
+<g data-card="Resource groups"><rect class="pill" x="594.7" y="278" width="269.3" height="40" rx="8"/><text class="b" x="604.7" y="299">Resource groups</text></g>
+<g data-card="TLS + password auth · default-deny rules"><rect class="pill" x="36.0" y="326" width="409.0" height="40" rx="8"/><text class="b" x="46.0" y="347">TLS + password auth · default-deny rules</text></g>
+<g data-card="Column masks · restricted attributes"><rect class="pill" x="455.0" y="326" width="409.0" height="40" rx="8"/><text class="b" x="465.0" y="347">Column masks · restricted attributes</text></g>
+<g data-panel="QUALITY INTELLIGENCE · SQL WRITTEN ONCE, RUN ON TRINO OR DUCKDB"><rect class="panel" x="20" y="388" width="860" height="168" rx="10"/><text class="h" x="36" y="410">QUALITY INTELLIGENCE · SQL WRITTEN ONCE, RUN ON TRINO OR DUCKDB</text></g>
+<g data-card="Data quality"><rect class="box" x="36.0" y="422" width="199.5" height="122" rx="8"/><text class="hb" x="48.0" y="445">Data quality</text><text class="s" x="48.0" y="462">completeness · validity</text><text class="s" x="48.0" y="477">uniqueness · referential</text><text class="s" x="48.0" y="492">volume z-score anomalies</text><text class="s" x="48.0" y="507">recurring-defect units</text></g>
+<g data-card="AI quality"><rect class="box" x="245.5" y="422" width="199.5" height="122" rx="8"/><text class="hb" x="257.5" y="445">AI quality</text><text class="s" x="257.5" y="462">AUC / Brier / fairness gate</text><text class="s" x="257.5" y="477">degradation: CI on labels</text><text class="s" x="257.5" y="492">shift (PSI) = investigate</text><text class="s" x="257.5" y="507">group fairness, corrected CIs</text></g>
+<g data-card="Governance"><rect class="box" x="455.0" y="422" width="199.5" height="122" rx="8"/><text class="hb" x="467.0" y="445">Governance</text><text class="s" x="467.0" y="462">RBAC + scope on every read</text><text class="s" x="467.0" y="477">segregation of duties</text><text class="s" x="467.0" y="492">hash-chained audit ledger</text><text class="s" x="467.0" y="507">decision pathways (TOML)</text></g>
+<g data-card="Intelligence"><rect class="box" x="664.5" y="422" width="199.5" height="122" rx="8"/><text class="hb" x="676.5" y="445">Intelligence</text><text class="s" x="676.5" y="462">federated outcome KPIs</text><text class="s" x="676.5" y="477">pathway per finding</text><text class="s" x="676.5" y="492">dated resolution roadmap</text><text class="s" x="676.5" y="507">evidence packs</text></g>
+<g data-panel="T=0 EXECUTION CONTROL · ONE ATOMIC UNIT PER DECISION"><rect class="exec" x="20" y="570" width="860" height="172" rx="10"/><text class="hb" x="36" y="592">T=0 EXECUTION CONTROL · ONE ATOMIC UNIT PER DECISION</text></g>
+<g data-card="Request"><rect class="xbox" x="36" y="604" width="128" height="78" rx="8"/><text class="b" x="48" y="627">Request</text><text class="s" x="48" y="644">API key</text><text class="s" x="48" y="658">role · scope</text></g>
+<path class="flow" d="M164,643 L176,643" marker-end="url(#a)"/>
+<g data-card="Validate"><rect class="xbox" x="176" y="604" width="128" height="78" rx="8"/><text class="b" x="188" y="627">Validate</text><text class="s" x="188" y="644">certificate</text><text class="s" x="188" y="658">authority · policy</text><text class="s" x="188" y="672">admissibility</text></g>
+<path class="flow" d="M304,643 L316,643" marker-end="url(#a)"/>
+<g data-card="Act"><rect class="xbox" x="316" y="604" width="128" height="78" rx="8"/><text class="b" x="328" y="627">Act</text><text class="s" x="328" y="644">score · approve</text><text class="s" x="328" y="658">decide</text></g>
+<path class="flow" d="M444,643 L456,643" marker-end="url(#a)"/>
+<g data-card="Fence"><rect class="xbox" x="456" y="604" width="128" height="78" rx="8"/><text class="b" x="468" y="627">Fence</text><text class="s" x="468" y="644">re-check policy,</text><text class="s" x="468" y="658">cert, credential</text></g>
+<path class="flow" d="M584,643 L596,643" marker-end="url(#a)"/>
+<g data-card="Sign receipt"><rect class="xbox" x="596" y="604" width="128" height="78" rx="8"/><text class="b" x="608" y="627">Sign receipt</text><text class="s" x="608" y="644">Ed25519</text><text class="s" x="608" y="658">hash-chained</text></g>
+<path class="flow" d="M724,643 L736,643" marker-end="url(#a)"/>
+<g data-card="COMMIT"><rect class="commit" x="736" y="604" width="128" height="78" rx="8"/><text class="bw" x="748" y="627">COMMIT</text><text class="sw" x="748" y="644">action + receipt</text><text class="sw" x="748" y="658">together, or neither</text></g>
+<text class="s" x="36" y="702">One SQLite transaction across governance.db + receipts.db (rollback journal, synchronous=FULL).</text>
+<text class="s" x="36" y="718">Any change between check and commit → rollback + signed refusal receipt · evidence store down → 503, nothing executes.</text>
+<text class="s" x="36" y="734">Idempotency-Key replay protection · models unpickled only after their bytes match a trusted, unrevoked certificate.</text>
+<g data-panel="SERVICES · DECISION INTELLIGENCE"><rect class="panel" x="20" y="756" width="860" height="116" rx="10"/><text class="h" x="36" y="778">SERVICES · DECISION INTELLIGENCE</text></g>
+<g data-card="Model API"><rect class="box" x="36.0" y="790" width="131.3" height="72" rx="8"/><text class="b" x="48.0" y="813">Model API</text><text class="s" x="48.0" y="830">/v1/*/predict</text><text class="s" x="48.0" y="844">T=0 gated</text></g>
+<g data-card="Review console"><rect class="box" x="175.3" y="790" width="131.3" height="72" rx="8"/><text class="b" x="187.3" y="813">Review console</text><text class="s" x="187.3" y="830">approvals</text><text class="s" x="187.3" y="844">pathway decisions</text></g>
+<g data-card="Resolution API"><rect class="box" x="314.7" y="790" width="131.3" height="72" rx="8"/><text class="b" x="326.7" y="813">Resolution API</text><text class="s" x="326.7" y="830">issues · roadmap</text><text class="s" x="326.7" y="844">executive brief</text></g>
+<g data-card="Exec dashboard"><rect class="box" x="454.0" y="790" width="131.3" height="72" rx="8"/><text class="b" x="466.0" y="813">Exec dashboard</text><text class="s" x="466.0" y="830">keyed KPI view</text><text class="s" x="466.0" y="844">no public data</text></g>
+<g data-card="Superset"><rect class="box" x="593.3" y="790" width="131.3" height="72" rx="8"/><text class="b" x="605.3" y="813">Superset</text><text class="s" x="605.3" y="830">TLS · masked</text><text class="s" x="605.3" y="844">least privilege</text></g>
+<g data-card="Airflow"><rect class="box" x="732.7" y="790" width="131.3" height="72" rx="8"/><text class="b" x="744.7" y="813">Airflow</text><text class="s" x="744.7" y="830">daily governed</text><text class="s" x="744.7" y="844">DAG</text></g>
+<g data-panel="TRUST DOMAINS · LEAST PRIVILEGE (start-up refuses unsafe permissions)"><rect class="trust" x="20" y="886" width="860" height="166" rx="10"/><text class="hp" x="36" y="908">TRUST DOMAINS · LEAST PRIVILEGE (start-up refuses unsafe permissions)</text></g>
+<g data-card="secrets/trust"><rect class="tbox" x="36.0" y="920" width="157.6" height="122" rx="8"/><text class="b" x="48.0" y="943">secrets/trust</text><text class="s" x="48.0" y="960">public anchors:</text><text class="s" x="48.0" y="975">cert key, keyring,</text><text class="s" x="48.0" y="990">revocations</text><text class="s" x="48.0" y="1005">read-only to services</text></g>
+<g data-card="secrets/receipts"><rect class="tbox" x="203.6" y="920" width="157.6" height="122" rx="8"/><text class="b" x="215.6" y="943">secrets/receipts</text><text class="s" x="215.6" y="960">receipt signing key</text><text class="s" x="215.6" y="975">API only · 0640</text><text class="s" x="215.6" y="990">rotate · revoke-key</text></g>
+<g data-card="secrets/signing"><rect class="tbox" x="371.2" y="920" width="157.6" height="122" rx="8"/><text class="b" x="383.2" y="943">secrets/signing</text><text class="s" x="383.2" y="960">certification key</text><text class="s" x="383.2" y="975">build / CI only</text><text class="s" x="383.2" y="990">never in a service</text></g>
+<g data-card="artifacts/models"><rect class="tbox" x="538.8" y="920" width="157.6" height="122" rx="8"/><text class="b" x="550.8" y="943">artifacts/models</text><text class="s" x="550.8" y="960">operator-owned</text><text class="s" x="550.8" y="975">read-only mount</text><text class="s" x="550.8" y="990">verify, then load</text></g>
+<g data-card="state/"><rect class="tbox" x="706.4" y="920" width="157.6" height="122" rx="8"/><text class="b" x="718.4" y="943">state/</text><text class="s" x="718.4" y="960">the only writable</text><text class="s" x="718.4" y="975">path: ledger +</text><text class="s" x="718.4" y="990">receipt store</text></g>
+<path class="flow" d="M450,230 L450,244" marker-end="url(#a)"/>
+<path class="flow" d="M450,374 L450,388" marker-end="url(#a)"/>
+<path class="flow" d="M450,556 L450,570" marker-end="url(#a)"/>
+<path class="flow" d="M450,742 L450,756" marker-end="url(#a)"/>
+<g data-panel="CI / CD · GITHUB ACTIONS"><rect class="ci" x="900" y="80" width="280" height="470" rx="10"/><text class="ho" x="916" y="102">CI / CD · GITHUB ACTIONS</text></g>
+<g data-card="1 · Lint + unit tests"><rect class="cibox" x="914" y="114" width="252" height="62" rx="8"/><text class="b" x="926" y="137">1 · Lint + unit tests</text><text class="s" x="926" y="154">ruff · pytest (API, SQL,</text><text class="s" x="926" y="168">gate, crypto, resilience)</text></g>
+<g data-card="2 · Security"><rect class="cibox" x="914" y="186" width="252" height="62" rx="8"/><text class="b" x="926" y="209">2 · Security</text><text class="s" x="926" y="226">bandit (triaged) · pip-audit</text><text class="s" x="926" y="240">route-inventory auth test</text></g>
+<g data-card="3 · Model release gate"><rect class="cibox" x="914" y="258" width="252" height="62" rx="8"/><text class="b" x="926" y="281">3 · Model release gate</text><text class="s" x="926" y="298">train → evaluate → gate</text><text class="s" x="926" y="312">certify · policy lock · DDL</text></g>
+<g data-card="4 · Container + browser"><rect class="cibox" x="914" y="330" width="252" height="62" rx="8"/><text class="b" x="926" y="353">4 · Container + browser</text><text class="s" x="926" y="370">non-root · read-only FS</text><text class="s" x="926" y="384">immutability · Playwright</text></g>
+<g data-card="5 · Trino: MinIO + SeaweedFS"><rect class="cibox" x="914" y="402" width="252" height="62" rx="8"/><text class="b" x="926" y="425">5 · Trino: MinIO + SeaweedFS</text><text class="s" x="926" y="442">TLS/auth · parity · Parquet</text><text class="s" x="926" y="456">masking · RBAC · groups</text></g>
+<g data-card="6 · Superset + Airflow"><rect class="cibox" x="914" y="474" width="252" height="62" rx="8"/><text class="b" x="926" y="497">6 · Superset + Airflow</text><text class="s" x="926" y="514">SQL Lab · masking holds</text><text class="s" x="926" y="528">DAG run · task outcomes</text></g>
+<path class="flowo" d="M900,310 L884,310" marker-end="url(#o)"/>
+<g data-panel="REGULATORY MAPPING"><rect class="gov" x="900" y="566" width="280" height="162" rx="10"/><text class="hg" x="916" y="588">REGULATORY MAPPING</text></g>
+<text class="s" x="916" y="612">NIST AI RMF · ISO/IEC 42001</text>
+<text class="s" x="916" y="630">EU AI Act Art. 12 / 14 (receipts)</text>
+<text class="s" x="916" y="648">Healthcare: clinical quality review</text>
+<text class="s" x="916" y="666">Finance: SR 11-7 model risk</text>
+<text class="s" x="916" y="684">Manufacturing: ISO 9001 / IATF 16949</text>
+<text class="s" x="916" y="702">engineering mapping, not legal advice</text>
+<path class="flowg" d="M900,650 L884,650" marker-end="url(#g)"/>
+<g data-panel="RECOVERY · VERIFICATION"><rect class="panel" x="900" y="744" width="280" height="308" rx="10"/><text class="h" x="916" y="766">RECOVERY · VERIFICATION</text></g>
+<g data-card="Signed backup / restore"><rect class="box" x="914" y="778" width="252" height="120" rx="8"/><text class="b" x="926" y="801">Signed backup / restore</text><text class="s" x="926" y="818">both stores at one instant</text><text class="s" x="926" y="833">verified vs INDEPENDENT anchor</text><text class="s" x="926" y="848">INV-1: revocations never undone</text><text class="s" x="926" y="863">the restore is itself receipted</text></g>
+<g data-card="scripts/verify_receipts.py"><rect class="box" x="914" y="910" width="252" height="128" rx="8"/><text class="b" x="926" y="933">scripts/verify_receipts.py</text><text class="s" x="926" y="950">stdlib + cryptography only</text><text class="s" x="926" y="965">no platform code imported</text><text class="s" x="926" y="980">detects edits, gaps,</text><text class="s" x="926" y="995">back-dating, untrusted keys</text></g>
+<rect x="20" y="1066" width="1160" height="40" rx="10" fill="#10233f"/>
+<text class="bw" x="600" y="1091" text-anchor="middle">Authorized, admissible decisions only · every outcome receipted · security state never rolled back</text>
+<path class="flow" d="M340,1128 L380,1128" marker-end="url(#a)"/>
+<text class="s" x="388" y="1132">data and control flow</text>
+<path class="flowo" d="M530,1128 L570,1128" marker-end="url(#o)"/>
+<text class="s" x="578" y="1132">CI/CD</text>
+<path class="flowg" d="M720,1128 L760,1128" marker-end="url(#g)"/>
+<text class="s" x="768" y="1132">governance mapping</text>
+</svg>

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1308 476" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif"><title>Resolution pathway: Clinical quality review (root cause analysis) (generated from config/pathways.toml)</title><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f3a5f"/></marker><marker id="o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c0561b"/></marker><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d32"/></marker><marker id="p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6b3fa0"/></marker><style>
+  .t{font-size:22px;font-weight:700;fill:#10233f}.st{font-size:13px;fill:#4a5568}
+  .h{font-size:12px;font-weight:700;fill:#10233f;letter-spacing:.06em}
+  .hb{font-size:12px;font-weight:700;fill:#1e5aa8;letter-spacing:.05em}
+  .ho{font-size:12px;font-weight:700;fill:#c0561b;letter-spacing:.05em}
+  .hg{font-size:12px;font-weight:700;fill:#2e7d32;letter-spacing:.05em}
+  .hp{font-size:12px;font-weight:700;fill:#6b3fa0;letter-spacing:.05em}
+  .b{font-size:12.5px;font-weight:600;fill:#10233f}.s{font-size:11px;fill:#4a5568}
+  .m{font-size:11px;fill:#4a5568;font-family:ui-monospace,Menlo,Consolas,monospace}
+  .bw{font-size:12.5px;font-weight:700;fill:#ffffff}.sw{font-size:11px;fill:#dbe6f5}
+  .panel{fill:#f3f6fb;stroke:#c9d5e6}.box{fill:#fff;stroke:#2a5a9a;stroke-width:1.3}
+  .pill{fill:#fff;stroke:#9fb6d6}.ci{fill:#fdf1e9;stroke:#e6b48f}.cibox{fill:#fff;stroke:#c0561b;stroke-width:1.3}
+  .gov{fill:#eef6ee;stroke:#a8cfa9}.exec{fill:#eef1fb;stroke:#8fa3d6}.xbox{fill:#fff;stroke:#1e3a8a;stroke-width:1.4}
+  .commit{fill:#1e3a8a;stroke:#1e3a8a}.trust{fill:#f5effb;stroke:#c3a6e0}.tbox{fill:#fff;stroke:#6b3fa0;stroke-width:1.3}
+  .flow{stroke:#1f3a5f;stroke-width:1.6;fill:none}.flowo{stroke:#c0561b;stroke-width:1.6;fill:none}
+  .flowg{stroke:#2e7d32;stroke-width:1.6;fill:none;stroke-dasharray:5 4}.flowp{stroke:#6b3fa0;stroke-width:1.6;fill:none}
+</style></defs><rect width="1308" height="476" fill="#ffffff"/>
+<text class="t" x="20" y="34">Clinical quality review (root cause analysis)</text>
+<text class="st" x="20" y="56">Opened for: recurring_defect  ·  scenarios: healthcare</text>
+<rect x="20" y="76" width="236" height="6" rx="3" fill="#c0561b"/>
+<text class="h" x="20" y="100">CONTAIN</text>
+<g data-card="contain"><rect class="box" x="20" y="108" width="236" height="102" rx="8"/><text class="b" x="32" y="131">Safety huddle + interim</text><text class="b" x="32" y="146">measures</text><text class="s" x="32" y="165">owner: Facility Quality Lead</text><text class="s" x="32" y="179">target: 2 day(s)</text><text class="s" x="32" y="193">decision required</text></g>
+<path class="flow" d="M256,159.0 L278,159.0" marker-end="url(#a)"/>
+<g data-card="full_containment"><rect class="pill" x="20" y="224" width="236" height="78" rx="7"/><text class="s" x="30" y="241">Mandatory follow-up call for</text><text class="s" x="30" y="255">every discharge</text><text class="b" x="30" y="269" style="font-size:11px;fill:#c0561b">→ Root cause analysis (care</text><text class="b" x="30" y="283" style="font-size:11px;fill:#c0561b">pathway review)</text></g>
+<g data-card="tightened"><rect class="pill" x="20" y="310" width="236" height="78" rx="7"/><text class="s" x="30" y="327">Follow-up for scores above 0.5</text><text class="s" x="30" y="341">only</text><text class="b" x="30" y="355" style="font-size:11px;fill:#c0561b">→ Root cause analysis (care</text><text class="b" x="30" y="369" style="font-size:11px;fill:#c0561b">pathway review)</text></g>
+<rect x="278" y="76" width="236" height="6" rx="3" fill="#1e5aa8"/>
+<text class="h" x="278" y="100">CORRECT</text>
+<g data-card="rca"><rect class="box" x="278" y="108" width="236" height="102" rx="8"/><text class="b" x="290" y="131">Root cause analysis (care</text><text class="b" x="290" y="146">pathway review)</text><text class="s" x="290" y="165">owner: Clinical Governance</text><text class="s" x="290" y="179">target: 14 day(s)</text><text class="s" x="290" y="193">decision required</text></g>
+<path class="flow" d="M514,159.0 L536,159.0" marker-end="url(#a)"/>
+<g data-card="process"><rect class="pill" x="278" y="224" width="236" height="78" rx="7"/><text class="s" x="288" y="241">Discharge process / follow-up</text><text class="s" x="288" y="255">scheduling</text><text class="b" x="288" y="269" style="font-size:11px;fill:#1e5aa8">→ Improvement action plan (PDSA</text><text class="b" x="288" y="283" style="font-size:11px;fill:#1e5aa8">cycles)</text></g>
+<g data-card="staffing"><rect class="pill" x="278" y="310" width="236" height="64" rx="7"/><text class="s" x="288" y="327">Staffing or capacity</text><text class="b" x="288" y="341" style="font-size:11px;fill:#1e5aa8">→ Improvement action plan (PDSA</text><text class="b" x="288" y="355" style="font-size:11px;fill:#1e5aa8">cycles)</text></g>
+<g data-card="unclear"><rect class="pill" x="278" y="382" width="236" height="64" rx="7"/><text class="s" x="288" y="399">Unclear - escalate to</text><text class="s" x="288" y="413">system-level review</text><text class="b" x="288" y="427" style="font-size:11px;fill:#1e5aa8">↑ escalate to authority</text></g>
+<rect x="536" y="76" width="236" height="6" rx="3" fill="#6b3fa0"/>
+<text class="h" x="536" y="100">PREVENT RECURRENCE</text>
+<g data-card="action_plan"><rect class="box" x="536" y="108" width="236" height="102" rx="8"/><text class="b" x="548" y="131">Improvement action plan</text><text class="b" x="548" y="146">(PDSA cycles)</text><text class="s" x="548" y="165">owner: Facility Quality Lead</text><text class="s" x="548" y="179">target: 30 day(s)</text><text class="s" x="548" y="193">decision required</text></g>
+<path class="flow" d="M772,159.0 L794,159.0" marker-end="url(#a)"/>
+<g data-card="implemented"><rect class="pill" x="536" y="224" width="236" height="50" rx="7"/><text class="s" x="546" y="241">Implemented</text><text class="b" x="546" y="255" style="font-size:11px;fill:#6b3fa0">→ Outcome monitoring (8 weeks)</text></g>
+<rect x="794" y="76" width="236" height="6" rx="3" fill="#2e7d32"/>
+<text class="h" x="794" y="100">ASSURE &amp; CLOSE</text>
+<g data-card="monitor"><rect class="box" x="794" y="108" width="236" height="102" rx="8"/><text class="b" x="806" y="131">Outcome monitoring (8 weeks)</text><text class="s" x="806" y="150">owner: Clinical Governance</text><text class="s" x="806" y="164">target: 56 day(s)</text><text class="s" x="806" y="178">decision required</text></g>
+<path class="flow" d="M1030,159.0 L1052,159.0" marker-end="url(#a)"/>
+<g data-card="effective"><rect class="pill" x="794" y="224" width="236" height="50" rx="7"/><text class="s" x="804" y="241">Yes</text><text class="b" x="804" y="255" style="font-size:11px;fill:#2e7d32">→ Closure sign-off</text></g>
+<g data-card="ineffective"><rect class="pill" x="794" y="282" width="236" height="64" rx="7"/><text class="s" x="804" y="299">No - repeat RCA</text><text class="b" x="804" y="313" style="font-size:11px;fill:#2e7d32">→ Root cause analysis (care</text><text class="b" x="804" y="327" style="font-size:11px;fill:#2e7d32">pathway review)</text></g>
+<rect x="1052" y="76" width="236" height="6" rx="3" fill="#2e7d32"/>
+<text class="h" x="1052" y="100">ASSURE &amp; CLOSE</text>
+<g data-card="signoff"><rect class="box" x="1052" y="108" width="236" height="102" rx="8"/><text class="b" x="1064" y="131">Closure sign-off</text><text class="s" x="1064" y="150">owner: closure authority (by severity)</text><text class="s" x="1064" y="164">target: 3 day(s)</text><text class="s" x="1064" y="178">decision required</text></g>
+<g data-card="close"><rect class="pill" x="1052" y="224" width="236" height="50" rx="7"/><text class="s" x="1062" y="241">Close</text><text class="b" x="1062" y="255" style="font-size:11px;fill:#2e7d32">✓ resolved</text></g>
+<g data-card="accept_risk"><rect class="pill" x="1052" y="282" width="236" height="64" rx="7"/><text class="s" x="1062" y="299">Accept residual risk with</text><text class="s" x="1062" y="313">monitoring</text><text class="b" x="1062" y="327" style="font-size:11px;fill:#2e7d32">accepted risk</text></g>
+</svg>

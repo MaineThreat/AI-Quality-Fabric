@@ -1,0 +1,140 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash   # = bash -eo pipefail: a failing command piped into tee must fail the step
+
+jobs:
+  test:
+    name: Lint + unit/API/data-quality tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests
+      - run: pytest --cov=aiqf --cov-report=term --cov-report=xml --junitxml=junit-unit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: unit-test-results, path: "junit-unit.xml\ncoverage.xml" }
+
+  security:
+    name: Static security analysis + dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e . bandit==1.9.4 pip-audit==2.10.1
+      - name: Bandit (fails on any medium+ severity, medium+ confidence finding without a recorded justification)
+        run: bandit -r src scripts -ll -ii
+      - name: Known-vulnerability audit of the resolved dependencies
+        run: pip-audit . --progress-spinner off
+
+  model-gate:
+    name: Train, evaluate and gate models
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e .
+      - run: aiqf build
+      - name: Release gate (fails the pipeline if any model breaches policy)
+        run: aiqf gate | tee gate.txt
+      - name: Policy in force matches the approved lock
+        run: aiqf policy check
+      - name: Infra DDL drift check
+        run: aiqf render-sql && git diff --exit-code -- infra/postgres sql/trino docs/governance/decision-pathways.md
+      - name: Generated diagrams match the code and config/pathways.toml
+        run: aiqf render-diagrams && git diff --exit-code -- docs/architecture.svg docs/img/pathways
+      - uses: actions/upload-artifact@v4
+        with:
+          name: governance-evidence
+          path: |
+            artifacts/models/*/model_card.json
+            reports/
+            gate.txt
+
+  e2e:
+    name: Container + browser tests
+    needs: model-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e .
+      - name: Generate API keys (hashes mounted into the container; plaintext used only by the tests)
+        run: aiqf init-secrets
+      - run: docker build -t aiqf:local .
+      - name: Container must refuse to start without credentials (fail closed)
+        run: |
+          docker run -d --name nokeys aiqf:local
+          sleep 8
+          test "$(docker inspect -f '{{.State.Running}}' nokeys)" = "false"
+          docker logs nokeys 2>&1 | grep -q "No API keys configured"
+      - name: Container runs as non-root and cannot modify models, code or trust anchors
+        run: |
+          test "$(docker run --rm --entrypoint id aiqf:local -u)" != "0"
+          docker run --rm --entrypoint sh aiqf:local -c '
+            for p in /app/artifacts/models /app/artifacts/models/healthcare/model.joblib /app/trust \
+                     /app/trust/certification_ed25519.pub.pem /app/src /app/config; do
+              if [ -w "$p" ]; then echo "writable by the service user: $p"; exit 1; fi; done
+            test -w /app/state || { echo "state not writable"; exit 1; }
+            if find /app -perm -o+w -not -type l | grep -q .; then echo "world-writable path in image"; exit 1; fi'
+      - name: Unsafe key permissions refuse start-up (fail closed)
+        run: |
+          mkdir -p /tmp/badkeys && cp secrets/receipts/receipts_ed25519.pem /tmp/badkeys/ && chmod 644 /tmp/badkeys/*.pem
+          docker run -d --name badperm --group-add "$(id -g)" -e AIQF_API_KEYS_FILE=/run/secrets/api_keys.json \
+            -v "$PWD/secrets/api_keys.json:/run/secrets/api_keys.json:ro" -v /tmp/badkeys:/run/secrets/receipts:ro aiqf:local
+          sleep 8
+          test "$(docker inspect -f '{{.State.Running}}' badperm)" = "false"
+          docker logs badperm 2>&1 | grep -q "unsafe permissions"
+      - run: |
+          docker run -d --name api -p 127.0.0.1:8000:8000 --read-only --tmpfs /tmp \
+            --group-add "$(id -g)" \
+            -e AIQF_API_KEYS_FILE=/run/secrets/api_keys.json \
+            -v "$PWD/secrets/api_keys.json:/run/secrets/api_keys.json:ro" \
+            -v "$PWD/secrets/receipts:/run/secrets/receipts:ro" \
+            -v "$PWD/secrets/trust/receipt_keyring.json:/app/trust/receipt_keyring.json:ro" \
+            -v aiqf-state:/app/state aiqf:local
+      - name: Wait for the API to be ready (fails the job if it never is)
+        run: |
+          for i in $(seq 1 30); do curl -sf localhost:8000/ready && exit 0; sleep 2; done
+          docker logs api; exit 1
+      - name: Every decision carries a verifiable receipt
+        run: |
+          KEY() { python -c "import json;print(json.load(open('secrets/api_keys.local.json'))['$1']['key'])"; }
+          curl -sf localhost:8000/v1/healthcare/predict -H "X-API-Key: $(KEY analyst)" -H 'Content-Type: application/json' \
+            -d '{"records":[{"entity_id":"CI-1","age":70,"length_of_stay":5,"prior_admissions_12m":1,"comorbidity_index":3,"medication_count":8,"followup_scheduled":1,"discharge_disposition":"home"}]}' > pred.json
+          RID=$(python -c "import json;print(json.load(open('pred.json'))['receipt_id'])")
+          curl -sf "localhost:8000/v1/receipts/$RID/replay" -H "X-API-Key: $(KEY auditor)" | tee replay.json
+          python -c "import json,sys;r=json.load(open('replay.json'));sys.exit(0 if r['replay_verified'] else 1)"
+          curl -sf localhost:8000/v1/receipts/verify -H "X-API-Key: $(KEY auditor)" | python -c "import json,sys;sys.exit(0 if json.load(sys.stdin)['valid'] else 1)"
+      - name: Demo keys are rejected in production mode
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/v1/issues -H 'X-API-Key: demo-analyst')
+          test "$code" = "401"
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - working-directory: e2e
+        run: npm install && npx playwright install --with-deps chromium && npm test
+      - name: Visual check - no text overflows any card or panel in the generated diagrams
+        working-directory: e2e
+        run: node visual_check.mjs ../diagram-renders ../docs/architecture.svg ../docs/img/pathways/*.svg
+      - if: always()
+        run: docker logs api
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: e2e-results, path: "e2e/e2e-junit.xml\ndiagram-renders/" }

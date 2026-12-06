@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Quality Fabric - Executive Risk</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f6f7f9; --surface: #ffffff; --ink: #191919; --ink-2: #5f6368; --grid: #e7e7e7; --axis: #c2c2c2;
+  --border: rgba(11,11,11,0.10);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894;
+  --good: #0aac23; --good-ink: #006c10; --warn: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+  --ref: #8a8a8a;
+  --ph1: #84b9f3; --ph2: #338ced; --ph3: #1b64be; --ph4: #0e3d7e;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --border: rgba(255,255,255,0.10);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --good-ink: #53c556; --ref: #8f8f8f;
+    --ph1: #1757ac; --ph2: #257de0; --ph3: #6aabf1; --ph4: #b6d5f8;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+  --border: rgba(255,255,255,0.10);
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --good-ink: #53c556; --ref: #8f8f8f;
+  --ph1: #1757ac; --ph2: #257de0; --ph3: #6aabf1; --ph4: #b6d5f8;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1240px; margin: 0 auto; padding: 24px 16px 48px; }
+header { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: flex-end; justify-content: space-between; margin-bottom: 20px; }
+h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+h2 { font-size: 15px; margin: 0 0 4px; }
+.sub { color: var(--ink-2); margin: 2px 0 0; }
+.meta { color: var(--ink-2); font-size: 12px; text-align: right; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+.grid { display: grid; gap: 16px; }
+.grid > * { min-width: 0; }
+.tiles { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin-bottom: 16px; }
+.tile .label { color: var(--ink-2); font-size: 12px; }
+.tile .value { font-size: 28px; font-weight: 600; margin: 2px 0; }
+.tile .note { color: var(--ink-2); font-size: 12px; }
+.three { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); margin-bottom: 16px; }
+.two { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); margin-bottom: 16px; }
+@media (max-width: 520px) { .two { grid-template-columns: 1fr; } }
+.scen-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.pill { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--ink-2); margin-left: auto; white-space: nowrap; }
+dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 12px 0 0; }
+dt { color: var(--ink-2); }
+dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; min-width: 0; }
+dd .status { white-space: normal; }
+.status { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.st-good .dot { background: var(--good); } .st-warn .dot { background: var(--warn); }
+.st-serious .dot { background: var(--serious); } .st-critical .dot { background: var(--critical); }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; color: var(--ink-2); font-size: 12px; margin: 6px 0 4px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 14px; height: 2px; display: inline-block; border-radius: 1px; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { fill: var(--ink-2); font-size: 11px; font-family: inherit; }
+.chart-wrap { position: relative; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+       box-shadow: 0 4px 16px rgba(0,0,0,.12); border-radius: 8px; padding: 8px 10px; font-size: 12px; opacity: 0; transition: opacity .1s; min-width: 140px; z-index: 5; }
+.tip b { display: block; margin-bottom: 4px; }
+.tip .row { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+.tip .row span:first-child { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 7px 8px; border-bottom: 1px solid var(--grid); text-align: left; vertical-align: top; }
+th { color: var(--ink-2); font-weight: 500; font-size: 12px; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.scroll { overflow-x: auto; }
+details { margin-top: 8px; color: var(--ink-2); font-size: 12px; }
+details summary { cursor: pointer; }
+.risk { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--grid); }
+.risk:last-child { border-bottom: 0; }
+.risk .what { font-weight: 500; }
+.risk .why { color: var(--ink-2); grid-column: 2; font-size: 13px; }
+.muted { color: var(--ink-2); }
+.section-title { font-size: 17px; margin: 28px 0 4px; }
+.section-sub { color: var(--ink-2); margin: 0 0 14px; }
+.full { margin-bottom: 16px; }
+.gantt-scroll { overflow-x: auto; }
+.gantt-scroll svg { min-width: 820px; }
+.pathway { padding: 12px 0; border-bottom: 1px solid var(--grid); }
+.pathway:last-child { border-bottom: 0; }
+.pathway .top { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; }
+.pathway .id { font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 12px; }
+.pathway .ttl { font-weight: 600; }
+.chain { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; padding: 0; list-style: none; }
+.chain li { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--ink-2); }
+.chain li.done { background: var(--grid); color: var(--ink); }
+.chain li.done::before { content: "\2713  "; }
+.chain li.current { border-color: var(--s1); color: var(--ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--s1); }
+.next { font-size: 13px; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; }
+.next dt { color: var(--ink-2); }
+.next dd { margin: 0; text-align: left; }
+.ms { display: grid; grid-template-columns: 86px 1fr; gap: 2px 10px; font-size: 13px; padding: 5px 0; border-bottom: 1px solid var(--grid); }
+.ms .d { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.ms .o { grid-column: 2; color: var(--ink-2); font-size: 12px; }
+.hz { font-weight: 600; margin: 12px 0 4px; font-size: 13px; }
+.hz:first-child { margin-top: 0; }
+.chip { display:inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; }
+footer { color: var(--ink-2); font-size: 12px; margin-top: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>AI Quality Fabric &middot; Executive performance &amp; risk</h1>
+      <p class="sub">Healthcare quality, financial risk and supplier quality on one governed data and AI platform</p>
+    </div>
+    <div class="meta" id="meta"></div>
+  </header>
+
+  <section class="grid tiles" id="tiles" aria-label="Headline indicators"></section>
+  <section class="grid three" id="scenarios" aria-label="Scenario status"></section>
+
+
+  <h2 class="section-title" id="resolution">Resolution: decision pathways &amp; implementation roadmap</h2>
+  <p class="section-sub" id="res-sub">Every finding is assigned a governed pathway to resolution, an accountable decision-maker and a dated plan.</p>
+  <section class="grid tiles" id="res-tiles" aria-label="Resolution indicators"></section>
+  <div class="card full">
+    <h2>Implementation roadmap</h2>
+    <p class="sub">Planned stages per issue, by phase; dashed line is today, diamond is the corrective-action due date</p>
+    <div class="legend" id="lg-gantt"></div>
+    <div class="chart-wrap gantt-scroll" id="ch-gantt"></div>
+    <details><summary>Table view</summary><div class="scroll" id="tb-gantt"></div></details>
+  </div>
+  <section class="grid two">
+    <div class="card">
+      <h2>Decisions required</h2>
+      <p class="sub">Next decision on each pathway, with the platform's recommendation and evidence</p>
+      <div id="pathways"></div>
+    </div>
+    <div class="card">
+      <h2>Milestones by horizon</h2>
+      <p class="sub">What will be delivered in the next 30 / 60 / 90 days</p>
+      <div id="horizon"></div>
+    </div>
+  </section>
+
+  <h2 class="section-title">Model and data quality performance</h2>
+  <p class="section-sub">Weekly monitoring of the models and the controls that feed them</p>
+  <section class="grid two">
+    <div class="card">
+      <h2>Model discrimination by week</h2>
+      <p class="sub">Weekly AUC on labelled outcomes; gate 0.70. Degradation needs the confidence bound below it or two consecutive weeks</p>
+      <div class="legend" id="lg-auc"></div>
+      <div class="chart-wrap" id="ch-auc"></div>
+      <details><summary>Table view</summary><div class="scroll" id="tb-auc"></div></details>
+    </div>
+    <div class="card">
+      <h2>Input distribution shift on the monitored feature</h2>
+      <p class="sub">Population Stability Index vs. training window; above 0.25 triggers an investigation, not a failure verdict</p>
+      <div class="legend" id="lg-psi"></div>
+      <div class="chart-wrap" id="ch-psi"></div>
+      <details><summary>Table view</summary><div class="scroll" id="tb-psi"></div></details>
+    </div>
+  </section>
+
+  <div class="card full">
+    <h2>Fairness monitoring &middot; production window</h2>
+    <p class="sub">Each group vs. the largest group. A disparity fails only when it is outside tolerance <em>and</em> its multiple-comparison-corrected interval excludes parity. Attributes are synthetic and evaluation-only.</p>
+    <div class="scroll" id="fairness"></div>
+  </div>
+
+  <section>  <!-- stacked full width: the 7-dimension quality table does not fit a half-width column -->
+    <div class="card">
+      <h2>Risks requiring a decision</h2>
+      <p class="sub">Generated from quality checks, monitoring and the oversight queue</p>
+      <div id="risks"></div>
+    </div>
+    <div class="card">
+      <h2>Data quality controls &middot; latest run</h2>
+      <p class="sub">Checks passed / executed, by quality dimension</p>
+      <div class="scroll" id="dq"></div>
+    </div>
+  </section>
+
+  <section class="grid two">
+    <div class="card">
+      <h2>Automated test pass rate by CI run</h2>
+      <p class="sub">API contract, data quality, model gate, governance and UI suites</p>
+      <div class="chart-wrap" id="ch-ci"></div>
+    </div>
+    <div class="card">
+      <h2>Unstable tests &middot; last 30 runs</h2>
+      <p class="sub">Failures concentrated in a test point to flakiness or a regression</p>
+      <div class="scroll" id="flaky"></div>
+    </div>
+  </section>
+
+  <footer id="foot"></footer>
+</main>
+<script>
+let K = /*__KPIS__*/null;
+const SC = ["healthcare", "finance", "manufacturing"];
+const COLOR = { healthcare: "var(--s1)", finance: "var(--s2)", manufacturing: "var(--s3)" };
+const SHORT = { healthcare: "Healthcare", finance: "Finance", manufacturing: "Manufacturing" };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pct = (a, b) => (b ? (100 * a / b) : 0).toFixed(0) + "%";
+const fmt = (n) => Number(n).toLocaleString("en-US");
+const status = (lvl, text) => `<span class="status st-${lvl}"><i class="dot" aria-hidden="true"></i>${esc(text)}</span>`;
+const NS = "http://www.w3.org/2000/svg";
+
+function render() {
+  if (!K) { document.body.innerHTML = "<main><p>No KPI payload. Run <code>aiqf build</code>.</p></main>"; return; }
+  const S = K.scenarios;
+  $("meta").innerHTML = `Generated ${esc(K.generated_at.replace("T", " ").replace("Z", " UTC"))}<br>Query engine: ${esc(K.backend)} &middot; Audit chain: ${K.audit.valid ? status("good", "verified (" + fmt(K.audit.events) + " events)") : status("critical", "BROKEN")}`;
+
+  // ---- headline tiles
+  const sum = (f) => SC.reduce((a, k) => a + S[k][f], 0);
+  const latest = {}; for (const e of K.evals) latest[e.scenario] = e;
+  // Performance and distribution shift are reported separately: a shift is a prompt to investigate,
+  // not evidence that the model is failing.
+  const degraded = SC.filter((k) => S[k].performance_alerts.length > 0).length;
+  const shifted = SC.filter((k) => S[k].shift_alerts.length > 0).length;
+  const dqCtl = K.dq.filter((r) => r.dimension !== "distribution_shift");
+  const dqPass = dqCtl.reduce((a, r) => a + r.passed, 0), dqAll = dqCtl.reduce((a, r) => a + r.checks, 0);
+  const tiles = [
+    ["Adverse events caught by AI-assisted review", pct(sum("events_caught"), sum("events")), `${fmt(sum("events_caught"))} of ${fmt(sum("events"))} in the production window`],
+    ["Cases routed to review or inspection", pct(sum("routed"), sum("scored")), `${fmt(sum("scored") - sum("routed"))} of ${fmt(sum("scored"))} cleared without manual work`],
+    ["Data quality controls passing", pct(dqPass, dqAll), `${dqPass} of ${dqAll} controls, latest run`],
+    ["Models with evidenced performance degradation", `${degraded} / ${SC.length}`, `on labelled outcomes this period; ${shifted} input shift(s) under investigation`],
+    ["Human decisions pending", fmt(sum("pending_reviews")), `${fmt(sum("decided_reviews"))} decided, ${fmt(sum("overrides"))} model overrides`],
+  ];
+  $("tiles").innerHTML = tiles.map(([l, v, n]) => `<div class="card tile"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="note">${esc(n)}</div></div>`).join("");
+
+  // ---- scenario cards
+  $("scenarios").innerHTML = SC.map((k) => {
+    const s = S[k], L = latest[k] || {};
+    const lo = (L.auc ?? 0) - 1.96 * (L.auc_se ?? 0), hi = (L.auc ?? 0) + 1.96 * (L.auc_se ?? 0);
+    const ci = `${(L.auc ?? 0).toFixed(2)} (95% CI ${lo.toFixed(2)}\u2013${Math.min(hi, 1).toFixed(2)})`;
+    const latestDegraded = s.performance_alerts.some((a) => (a.window_start || "").slice(0, 10) === (L.window_start || "").slice(0, 10));
+    const auc = latestDegraded ? status("critical", ci + " \u00b7 degraded") : status("good", ci);
+    const psi = L.psi_drift_feature > 0.25 ? status("warn", L.psi_drift_feature.toFixed(2) + " \u00b7 investigate") : status("good", (L.psi_drift_feature ?? 0).toFixed(2));
+    const rec = s.recurring.length ? status("warn", s.recurring.map((r) => r.unit_id).join(", ")) : status("good", "none");
+    return `<article class="card" data-scenario="${k}">
+      <div class="scen-head"><span class="swatch" style="background:${COLOR[k]}"></span><h2>${esc(s.title)}</h2><span class="pill">${esc(s.risk_tier)} risk</span></div>
+      <div class="sub">${esc(s.use_case)}</div>
+      <dl>
+        <dt>Release gate (${esc(s.model_version.split("-").slice(1, 2))})</dt><dd>${s.gate_passed ? status("good", "passed") : status("critical", "blocked")}</dd>
+        <dt>Holdout AUC</dt><dd>${s.holdout_auc.toFixed(2)}</dd>
+        <dt>Latest weekly AUC</dt><dd>${auc}</dd>
+        <dt>Weeks with evidenced degradation</dt><dd>${s.performance_alerts.length ? status("critical", String(s.performance_alerts.length)) : status("good", "none")}</dd>
+        <dt>Input shift (PSI) &middot; ${esc(L.drift_feature || "")}</dt><dd>${psi}</dd>
+        <dt>Events caught</dt><dd>${pct(s.events_caught, s.events)} <span class="muted">(${s.events_caught}/${s.events})</span></dd>
+        <dt>Reviews pending / decided</dt><dd>${s.pending_reviews} / ${s.decided_reviews}</dd>
+        <dt>Recurring ${esc(s.unit_label.toLowerCase())} issues</dt><dd>${rec}</dd>
+      </dl></article>`;
+  }).join("");
+
+  // ---- charts
+  const series = (f) => SC.map((k) => ({ key: k, name: SHORT[k], color: COLOR[k], pts: K.evals.filter((e) => e.scenario === k).map((e) => ({ x: e.window_start.slice(0, 10), y: e[f] })) }));
+  lineChart("ch-auc", "lg-auc", "tb-auc", series("auc"), { min: 0.4, max: 1.0, ticks: 6, ref: 0.70, refLabel: "gate 0.70", digits: 2 });
+  const psiS = series("psi_drift_feature");
+  const psiMax = Math.max(1, ...psiS.flatMap((s) => s.pts.map((p) => p.y)));
+  const psiTop = Math.ceil(psiMax);
+  lineChart("ch-psi", "lg-psi", "tb-psi", psiS, { min: 0, max: psiTop, ticks: psiTop, ref: 0.25, refLabel: "0.25", digits: 2 });
+  const ci = K.ci.map((r) => ({ x: r.run_id, y: r.passed / r.tests }));
+  lineChart("ch-ci", null, null, [{ key: "ci", name: "Pass rate", color: "var(--s1)", pts: ci }], { min: 0.8, max: 1.0, ticks: 4, digits: 3, pctAxis: true, height: 200 });
+
+  // ---- DQ matrix
+  const dims = [...new Set(K.dq.map((r) => r.dimension))];
+  const cell = (k, d) => { const r = K.dq.find((x) => x.scenario === k && x.dimension === d); if (!r) return "<td class='num muted'>-</td>";
+    if (r.investigate) return `<td class="num">${status("warn", "investigate")}</td>`;
+    const lvl = r.passed === r.checks ? "good" : "critical"; return `<td class="num">${status(lvl, r.passed + "/" + r.checks)}</td>`; };
+  $("dq").innerHTML = `<table><thead><tr><th>Scenario</th>${dims.map((d) => `<th class="num">${esc(d.replace("_", " "))}</th>`).join("")}</tr></thead>
+    <tbody>${SC.map((k) => `<tr><td>${SHORT[k]}</td>${dims.map((d) => cell(k, d)).join("")}</tr>`).join("")}</tbody></table>`;
+
+  // ---- risks
+  const risks = [];
+  for (const k of SC) {
+    const s = S[k];
+    for (const r of s.recurring) risks.push(["serious", `${SHORT[k]}: ${r.unit_id} ${s.unit_label.toLowerCase()} event rate ${(r.rate_4w * 100).toFixed(0)}% vs ${(r.baseline_rate * 100).toFixed(0)}% baseline`, `Rolling 4 weeks, ${r.events_4w} events in ${r.n_4w}. Accountable owner: ${r.accountable_owner || "unassigned"}. Recommend corrective action (CAPA / 8D).`]);
+    const deg = s.performance_alerts;
+    if (deg.length) risks.push(["critical", `${SHORT[k]}: model performance degradation evidenced in ${deg.length} week(s)`, `Lowest weekly AUC ${Math.min(...deg.map((a) => a.auc)).toFixed(2)} on labelled outcomes (confidence-bound or persistent breach). Trigger model risk review.`]);
+    if (s.shift_alerts.length) risks.push(["warn", `${SHORT[k]}: input distribution shift on ${(latest[k] || {}).drift_feature} for ${s.shift_alerts.length} week(s)`, deg.length ? "Coincides with evidenced degradation: reconcile the source before any retraining." : "Investigate the source. A shift alone does not show the model is failing; no degradation evidenced on labelled outcomes."]);
+    if (s.volume_anomalies.length) risks.push(["warn", `${SHORT[k]}: ingestion volume anomaly on ${s.volume_anomalies.map((a) => a.day.slice(0, 10)).join(", ")}`, `z-score ${s.volume_anomalies.map((a) => a.z_score).join(", ")} against the trailing 28 days. Likely replayed batch; confirm with the data owner.`]);
+  }
+  const fails = K.dq.filter((r) => r.passed < r.checks);
+  for (const f of fails.filter((f) => f.dimension === "consistency")) risks.push(["critical", `${SHORT[f.scenario]}: ${f.checks - f.passed} referential consistency control(s) failing`, "Predictions reference records that no longer exist in the system of record (federated check across PostgreSQL and object storage)."]);
+  const order = { critical: 0, serious: 1, warn: 2 };
+  risks.sort((a, b) => order[a[0]] - order[b[0]]);
+  const label = { critical: "Critical", serious: "Serious", warn: "Watch" };
+  $("risks").innerHTML = risks.slice(0, 8).map(([lvl, what, why]) => `<div class="risk">${status(lvl, label[lvl])}<div class="what">${esc(what)}</div><div class="why">${esc(why)}</div></div>`).join("") || "<p class='muted'>No open risks.</p>";
+
+  // ---- fairness
+  const fmt3 = (v, d = 2) => v == null ? "\u2013" : (v > 0 && d === 2 ? "+" : "") + Number(v).toFixed(d);
+  const fstat = { pass: status("good", "within tolerance"), fail: status("critical", "disparity"), insufficient_data: status("warn", "insufficient data") };
+  $("fairness").innerHTML = `<table><thead><tr><th>Scenario</th><th>Attribute</th><th>Group (vs ref.)</th><th class="num">n</th><th class="num">Selection ratio</th><th class="num">TPR gap</th><th class="num">FPR gap (corrected CI)</th><th>Status</th></tr></thead><tbody>${
+    (K.fairness || []).map((r) => `<tr><td>${SHORT[r.scenario]}</td><td>${esc(r.attribute)}</td><td>${esc(r.group_value)} <span class="muted">vs ${esc(r.reference_group)}</span></td>
+      <td class="num">${r.n}</td><td class="num">${r.selection_ratio == null ? "\u2013" : Number(r.selection_ratio).toFixed(2)}</td>
+      <td class="num">${fmt3(r.tpr_gap)}</td><td class="num">${fmt3(r.fpr_gap)}${r.fpr_gap_lo == null ? "" : ` <span class="muted">(${fmt3(r.fpr_gap_lo)}..${fmt3(r.fpr_gap_hi)})</span>`}</td>
+      <td>${fstat[r.status] || esc(r.status)}</td></tr>`).join("")}</tbody></table>`;
+  for (const r of (K.fairness || []).filter((x) => x.status === "fail"))
+    risks.push(["critical", `${SHORT[r.scenario]}: fairness disparity by ${r.attribute} (${r.group_value})`, `${r.reasons}. Route the group to human review; investigate measurement bias.`]);
+  risks.sort((a, b) => order[a[0]] - order[b[0]]);
+  $("risks").innerHTML = risks.slice(0, 8).map(([lvl, what, why]) => `<div class="risk">${status(lvl, label[lvl])}<div class="what">${esc(what)}</div><div class="why">${esc(why)}</div></div>`).join("") || "<p class='muted'>No open risks.</p>";
+
+  // ---- flaky tests
+  $("flaky").innerHTML = `<table><thead><tr><th>Suite</th><th>Test</th><th class="num">Failures</th><th class="num">Rate</th></tr></thead><tbody>${
+    K.flaky.slice(0, 6).map((r) => `<tr><td>${esc(r.suite)}</td><td>${esc(r.test_name)}</td><td class="num">${r.failures}/${r.executions}</td><td class="num">${(r.failure_rate * 100).toFixed(0)}%</td></tr>`).join("")}</tbody></table>`;
+
+  $("foot").innerHTML = `Synthetic demonstration data. Every figure is computed by SQL over the <code>pg</code> (PostgreSQL) and <code>lake</code> (Parquet on object storage) catalogs; evidence packs under <code>reports/evidence/</code>.`;
+}
+
+function lineChart(id, legendId, tableId, series, o) {
+  const W = 560, H = o.height || 240, m = { l: 40, r: 16, t: 10, b: 26 };
+  const xs = [...new Set(series.flatMap((s) => s.pts.map((p) => p.x)))].sort();
+  const X = (x) => m.l + (xs.length < 2 ? 0 : xs.indexOf(x) * (W - m.l - m.r) / (xs.length - 1));
+  const Y = (y) => m.t + (1 - (Math.min(Math.max(y, o.min), o.max) - o.min) / (o.max - o.min)) * (H - m.t - m.b);
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("role", "img");
+  const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text != null) e.textContent = text; svg.appendChild(e); return e; };
+  const ticks = o.ticks || 5;
+  for (let i = 0; i <= ticks; i++) {
+    const v = o.min + (o.max - o.min) * i / ticks, y = Y(v);
+    el("line", { x1: m.l, x2: W - m.r, y1: y, y2: y, stroke: i === 0 ? "var(--axis)" : "var(--grid)", "stroke-width": 1 });
+    el("text", { x: m.l - 6, y: y + 4, "text-anchor": "end" }, o.pctAxis ? (v * 100).toFixed(0) + "%" : v.toFixed(o.max - o.min >= 3 ? 0 : 1));
+  }
+  const step = Math.max(1, Math.ceil(xs.length / 6));
+  xs.forEach((x, i) => { if (i % step === 0) el("text", { x: X(x), y: H - 6, "text-anchor": "middle" }, x.length === 10 ? x.slice(5) : x.replace("ci-", "#")); });
+  if (o.ref != null) {
+    el("line", { x1: m.l, x2: W - m.r, y1: Y(o.ref), y2: Y(o.ref), stroke: "var(--ref)", "stroke-dasharray": "4 4", "stroke-width": 1 });
+    el("text", { x: W - m.r, y: Y(o.ref) - 4, "text-anchor": "end" }, o.refLabel);
+  }
+  for (const s of series) {
+    el("path", { d: s.pts.map((p, i) => `${i ? "L" : "M"}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join(""), fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" });
+  }
+  const cross = el("line", { y1: m.t, y2: H - m.b, stroke: "var(--axis)", "stroke-width": 1, opacity: 0 });
+  const dots = series.map((s) => el("circle", { r: 4, fill: s.color, stroke: "var(--surface)", "stroke-width": 2, opacity: 0 }));
+  const hit = el("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" });
+  const wrap = $(id); wrap.appendChild(svg);
+  const tip = document.createElement("div"); tip.className = "tip"; wrap.appendChild(tip);
+  const move = (ev) => {
+    const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width;
+    let best = xs[0], bd = Infinity; for (const x of xs) { const d = Math.abs(X(x) - px); if (d < bd) { bd = d; best = x; } }
+    cross.setAttribute("x1", X(best)); cross.setAttribute("x2", X(best)); cross.setAttribute("opacity", 1);
+    let rows = "";
+    series.forEach((s, i) => { const p = s.pts.find((q) => q.x === best); if (p) { dots[i].setAttribute("cx", X(best)); dots[i].setAttribute("cy", Y(p.y)); dots[i].setAttribute("opacity", 1);
+      rows += `<div class="row"><span><i class="dot" style="background:${s.color}"></i>${esc(s.name)}</span><span>${o.pctAxis ? (p.y * 100).toFixed(1) + "%" : p.y.toFixed(o.digits)}</span></div>`; } else dots[i].setAttribute("opacity", 0); });
+    tip.innerHTML = `<b>${esc(best.length === 10 ? "Week of " + best : best)}</b>${rows}`;
+    const left = X(best) / W * r.width; tip.style.left = Math.min(left + 12, r.width - 160) + "px"; tip.style.top = "8px"; tip.style.opacity = 1;
+  };
+  hit.addEventListener("pointermove", move);
+  hit.addEventListener("pointerleave", () => { tip.style.opacity = 0; cross.setAttribute("opacity", 0); dots.forEach((d) => d.setAttribute("opacity", 0)); });
+  if (legendId) $(legendId).innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("");
+  if (tableId) $(tableId).innerHTML = `<table><thead><tr><th>Week</th>${series.map((s) => `<th class="num">${esc(s.name)}</th>`).join("")}</tr></thead><tbody>${
+    xs.map((x) => `<tr><td>${x}</td>${series.map((s) => { const p = s.pts.find((q) => q.x === x); return `<td class="num">${p ? p.y.toFixed(o.digits) : "-"}</td>`; }).join("")}</tr>`).join("")}</tbody></table>`;
+}
+
+function renderResolution(R) {
+  if (!R) { for (const id of ["resolution", "res-sub", "res-tiles"]) $(id).hidden = true; return; }
+  const S = R.summary, sev = S.by_severity;
+  const tiles = [
+    ["Active issues", fmt(S.active), `${sev.critical} critical · ${sev.serious} serious · ${sev.watch} watch · ${S.closed} closed`],
+    ["Decisions due within 7 days", fmt(S.decisions_due_7d), `${S.overdue_decisions} already overdue`],
+    ["Uncontained past containment SLA", fmt(S.containment_overdue), "containment is the first, fastest step on every pathway"],
+    ["Forecast to miss corrective-action SLA", fmt(S.at_risk), `${S.exec_signoffs} need executive sign-off to close`],
+    ["Recommendations adopted", S.recommendation_adoption == null ? "-" : Math.round(S.recommendation_adoption * 100) + "%", "share of decisions that followed the platform's recommendation"],
+  ];
+  $("res-tiles").innerHTML = tiles.map(([l, v, n]) => `<div class="card tile"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="note">${esc(n)}</div></div>`).join("");
+  $("res-sub").textContent = `As of ${R.as_of}. Every finding is assigned a governed pathway to resolution, an accountable decision-maker and a dated plan.`;
+
+  const sevLvl = { critical: "critical", serious: "serious", watch: "warn" };
+  const sevLbl = { critical: "Critical", serious: "Serious", watch: "Watch" };
+  const sched = (r) => r.schedule === "at_risk" ? status("critical", `at risk +${r.days_late}d`) : status("good", "on track");
+  const card = (r) => {
+    const nd = r.next_decision;
+    const chain = r.items.map((it) => `<li class="${it.state}" title="${esc(it.owner)}">${esc(it.name)}</li>`).join("");
+    const due = nd ? (nd.overdue_days ? status("critical", `overdue ${nd.overdue_days}d`) : esc(nd.due)) : "";
+    return `<div class="pathway" data-issue="${esc(r.issue_id)}">
+      <div class="top">${status(sevLvl[r.severity], sevLbl[r.severity])}<span class="id">${esc(r.issue_id)} · ${esc(SHORT[r.scenario])}</span><span class="ttl">${esc(r.title)}</span></div>
+      <ol class="chain" aria-label="Pathway: ${esc(r.pathway)}">${chain}</ol>
+      ${nd ? `<dl class="next"><dt>Decision</dt><dd>${esc(nd.question)}</dd><dt>Owner</dt><dd>${esc(nd.owner)} · due ${due}</dd>
+        <dt>Recommended</dt><dd>${esc(nd.recommended || "-")}</dd><dt>Evidence</dt><dd class="muted">${esc(nd.rationale || "")}</dd>
+        <dt>Closure</dt><dd>${esc(r.authority)} · corrective action ${sched(r)}</dd></dl>` : ""}
+    </div>`;
+  };
+  const top = R.issues.slice(0, 5), rest = R.issues.slice(5);
+  $("pathways").innerHTML = top.map(card).join("") + (rest.length
+    ? `<details><summary>${rest.length} more pathway(s)</summary>${rest.map(card).join("")}</details>` : "");
+
+  const labels = R.phases.labels;
+  $("horizon").innerHTML = Object.entries(R.horizon).filter(([, m]) => m.length).map(([h, ms]) => {
+    const byIssue = {}; for (const m of ms) (byIssue[m.issue_id] ||= []).push(m);
+    const rows = ms.slice().sort((a, b) => a.due.localeCompare(b.due)).slice(0, 8)
+      .map((m) => `<div class="ms"><span class="d">${esc(m.due)}</span><span>${esc(m.issue_id)} · ${esc(m.milestone)}</span><span class="o">${esc(labels[m.phase])} · ${esc(m.owner)}</span></div>`).join("");
+    const more = ms.length > 8 ? `<div class="muted" style="font-size:12px;padding-top:4px">+ ${ms.length - 8} more milestones</div>` : "";
+    return `<div class="hz">${esc(h)} <span class="muted">(${ms.length})</span></div>${rows}${more}`;
+  }).join("");
+
+  gantt(R);
+}
+
+function gantt(R) {
+  const PH = { contain: "var(--ph1)", correct: "var(--ph2)", prevent: "var(--ph3)", assure: "var(--ph4)" };
+  const day = (s) => new Date(s + "T00:00:00Z").getTime() / 864e5;
+  const rows = R.issues, rowH = 26, labelW = 300, W = 1180, m = { t: 26, r: 44, b: 10 };
+  const H = m.t + rows.length * rowH + m.b;
+  const all = rows.flatMap((r) => [...r.items.flatMap((i) => [day(i.start), day(i.end)]), day(r.correct_due)]);
+  const lo = Math.min(...all, day(R.as_of)) - 1, hi = Math.max(...all) + 2;
+  const X = (d) => labelW + (d - lo) / (hi - lo) * (W - labelW - m.r);
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Gantt chart of resolution stages per issue");
+  const el = (tag, a, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); if (text != null) e.textContent = text; svg.appendChild(e); return e; };
+  // month gridlines
+  const d0 = new Date(lo * 864e5); const cur = new Date(Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth() + 1, 1));
+  while (cur.getTime() / 864e5 < hi) {
+    const x = X(cur.getTime() / 864e5);
+    el("line", { x1: x, x2: x, y1: m.t - 6, y2: H - m.b, stroke: "var(--grid)" });
+    el("text", { x: x + 4, y: m.t - 10 }, cur.toLocaleString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" }));
+    cur.setUTCMonth(cur.getUTCMonth() + 1);
+  }
+  const wrap = $("ch-gantt");
+  const tip = document.createElement("div"); tip.className = "tip";
+  const show = (ev, html) => { const r = wrap.getBoundingClientRect(); tip.innerHTML = html; tip.style.opacity = 1;
+    tip.style.left = Math.min(ev.clientX - r.left + wrap.scrollLeft + 12, wrap.scrollWidth - 240) + "px"; tip.style.top = (ev.clientY - r.top + 12) + "px"; };
+  const hide = () => { tip.style.opacity = 0; };
+  rows.forEach((r, i) => {
+    const y = m.t + i * rowH;
+    if (i % 2 === 0) el("rect", { x: 0, y, width: W, height: rowH, fill: "var(--page)", opacity: 0.6 });
+    const t = el("text", { x: 4, y: y + 17, fill: "var(--ink)" }, `${r.issue_id} · ${r.title.length > 40 ? r.title.slice(0, 39) + "…" : r.title}`);
+    t.style.fill = "var(--ink)";
+    for (const it of r.items) {
+      const x1 = X(day(it.start)), x2 = Math.max(X(day(it.end)), x1 + 3);
+      const b = el("rect", { x: x1 + 1, y: y + 6, width: Math.max(2, x2 - x1 - 2), height: rowH - 12, rx: 3, fill: PH[it.phase],
+        opacity: it.state === "done" ? 0.45 : 1, stroke: it.state === "current" ? "var(--ink)" : "none", "stroke-width": it.state === "current" ? 1.5 : 0 });
+      b.addEventListener("pointermove", (ev) => show(ev, `<b>${esc(r.issue_id)} · ${esc(it.name)}</b>
+        <div class="row"><span>Phase</span><span>${esc(R.phases.labels[it.phase])}</span></div>
+        <div class="row"><span>Owner</span><span>${esc(it.owner)}</span></div>
+        <div class="row"><span>Dates</span><span>${esc(it.start)} → ${esc(it.end)}</span></div>
+        <div class="row"><span>State</span><span>${esc(it.state)}${it.chosen ? " · " + esc(it.chosen) : ""}</span></div>`));
+      b.addEventListener("pointerleave", hide);
+    }
+    const dx = X(day(r.correct_due)), cy = y + rowH / 2;
+    const dm = el("path", { d: `M${dx},${cy - 6} L${dx + 6},${cy} L${dx},${cy + 6} L${dx - 6},${cy} Z`, fill: r.schedule === "at_risk" ? "var(--critical)" : "var(--surface)", stroke: "var(--ink)", "stroke-width": 1.2 });
+    dm.addEventListener("pointermove", (ev) => show(ev, `<b>${esc(r.issue_id)} · corrective action due</b><div class="row"><span>Due</span><span>${esc(r.correct_due)}</span></div><div class="row"><span>Forecast</span><span>${esc(r.forecast_corrected)}</span></div><div class="row"><span>Status</span><span>${r.schedule === "at_risk" ? "at risk +" + r.days_late + "d" : "on track"}</span></div>`));
+    dm.addEventListener("pointerleave", hide);
+  });
+  const tx = X(day(R.as_of));
+  el("line", { x1: tx, x2: tx, y1: m.t - 6, y2: H - m.b, stroke: "var(--ink)", "stroke-dasharray": "4 3", "stroke-width": 1 });
+  el("text", { x: tx + 4, y: H - 1, fill: "var(--ink)" }, "today");
+  wrap.appendChild(svg); wrap.appendChild(tip);
+  $("lg-gantt").innerHTML = R.phases.order.map((p) => `<span><span class="chip" style="background:${PH[p]}"></span>${esc(R.phases.labels[p])}</span>`).join("")
+    + `<span><span class="chip" style="background:var(--critical);transform:rotate(45deg);width:8px;height:8px"></span>corrective action due (filled = at risk)</span><span>faded = completed · outlined = current</span>`;
+  $("tb-gantt").innerHTML = `<table><thead><tr><th>Issue</th><th>Stage</th><th>Phase</th><th>Owner</th><th>Start</th><th>End</th><th>State</th></tr></thead><tbody>${
+    rows.flatMap((r) => r.items.map((it) => `<tr><td>${esc(r.issue_id)}</td><td>${esc(it.name)}</td><td>${esc(R.phases.labels[it.phase])}</td><td>${esc(it.owner)}</td><td>${esc(it.start)}</td><td>${esc(it.end)}</td><td>${esc(it.state)}</td></tr>`)).join("")}</tbody></table>`;
+}
+function start() { render(); renderResolution(K && K.resolution); }
+if (K || location.protocol === "file:") start();
+else {
+  // Served by the API: KPIs are not embedded. They are fetched with a credential (never put in the URL).
+  const gate = document.createElement("form");
+  gate.id = "key-gate"; gate.className = "card"; gate.setAttribute("aria-label", "Open dashboard");
+  gate.innerHTML = `<p><strong>Executive dashboard</strong>: enter an API key (an unscoped credential with <code>read</code>).</p>
+    <label>API key <input id="dash-key" type="password" autocomplete="off" required></label>
+    <button class="primary" type="submit">Open dashboard</button><p id="dash-err" role="alert" class="muted"></p>`;
+  document.querySelector("main").prepend(gate);
+  gate.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const r = await fetch("/v1/dashboard/kpis", { headers: { "X-API-Key": $("dash-key").value } });
+    if (!r.ok) { $("dash-err").textContent = `Refused (${r.status}): ` + ((await r.json().catch(() => ({}))).detail || ""); return; }
+    K = await r.json(); gate.remove(); start();
+  });
+}
+</script>
+</body>
+</html>
