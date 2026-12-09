@@ -22,14 +22,14 @@ import sqlite3
 import threading
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from aiqf.control.signing import canonical, key_id, sha256, verify
+from aiqf.controlplane import assessment, proofs
 from aiqf.controlplane import mapping as mapping_mod
-from aiqf.controlplane import proofs
 from aiqf.security import digest, new_key
 
 CONTROL_PLANE_ORG = "control-plane"
@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS credentials (
   actor TEXT NOT NULL, created_at TEXT NOT NULL, expires TEXT, revoked_at TEXT);
 CREATE TABLE IF NOT EXISTS operations (
   operation_id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, sector TEXT, autonomy_level TEXT,
-  jurisdictions TEXT NOT NULL, frameworks TEXT NOT NULL, description TEXT, registered_at TEXT NOT NULL);
+  jurisdictions TEXT NOT NULL, frameworks TEXT NOT NULL, description TEXT, registered_at TEXT NOT NULL,
+  industries TEXT NOT NULL DEFAULT '[]', custody TEXT NOT NULL DEFAULT 'control_plane', evidence_endpoint TEXT);
 CREATE TABLE IF NOT EXISTS records (
   gseq INTEGER PRIMARY KEY AUTOINCREMENT, record_id TEXT NOT NULL UNIQUE, org_id TEXT NOT NULL,
   operation_id TEXT NOT NULL, record_type TEXT NOT NULL, occurred_at TEXT NOT NULL, seq INTEGER NOT NULL,
@@ -78,8 +79,13 @@ CREATE TABLE IF NOT EXISTS access_log (
 CREATE TABLE IF NOT EXISTS audits (
   audit_id TEXT PRIMARY KEY, regulator_org TEXT NOT NULL, operator_org TEXT NOT NULL, operation_id TEXT NOT NULL,
   opened_at TEXT NOT NULL, report TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit_filings (
+  audit_id TEXT PRIMARY KEY, filed_at TEXT NOT NULL, filing TEXT NOT NULL);
 """
-APPEND_ONLY = ("records", "record_refs", "vault", "grants", "grant_revocations", "access_log", "audits")
+APPEND_ONLY = ("records", "record_refs", "vault", "grants", "grant_revocations", "access_log", "audits",
+               "audit_filings")
+CUSTODY = ("control_plane", "operator")
+TOKEN_TTL = timedelta(minutes=10)
 
 
 def _now() -> str:
@@ -131,6 +137,11 @@ class ControlPlane:
             f"BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END;"
             f"CREATE TRIGGER IF NOT EXISTS {t}_no_delete BEFORE DELETE ON {t} "
             f"BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END;" for t in APPEND_ONLY))
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(operations)")}
+        for col, ddl in (("industries", "TEXT NOT NULL DEFAULT '[]'"),
+                         ("custody", "TEXT NOT NULL DEFAULT 'control_plane'"), ("evidence_endpoint", "TEXT")):
+            if col not in cols:  # stores created by 0.2-dev before operator-hosted custody
+                self.db.execute(f"ALTER TABLE operations ADD COLUMN {col} {ddl}")
         with self._tx():
             if not self._one("SELECT 1 FROM participants WHERE org_id=?", CONTROL_PLANE_ORG):
                 self.db.execute("INSERT INTO participants VALUES (?,?,?,?,?)",
@@ -261,18 +272,38 @@ class ControlPlane:
     # ------------------------------------------------------------------ operations registry
     def register_operation(self, p: Principal, operation_id: str, name: str, *, sector: str = "",
                            autonomy_level: str = "", jurisdictions: list[str] | None = None,
-                           frameworks: list[str] | None = None, description: str = "") -> dict:
+                           frameworks: list[str] | None = None, description: str = "",
+                           industries: list[str] | None = None, custody: str = "control_plane",
+                           evidence_endpoint: str | None = None) -> dict:
+        """``custody``: "control_plane" (the control plane keeps the content in its vault) or "operator" (the
+        operator keeps the content on its evidence node at ``evidence_endpoint``; the control plane keeps seals
+        only). ``frameworks`` defaults to the union of the industry profiles."""
         self._need(p, "operations.manage")
-        frameworks = frameworks or []
+        industries = industries or []
+        bad = [i for i in industries if i not in self.map.industries]
+        if bad:
+            raise CPError(400, f"unknown industries {bad}; see /v1/mapping")
+        frameworks = frameworks or self.map.frameworks_for(industries)
         unknown = [f for f in frameworks if f not in self.map.frameworks]
         if unknown:
             raise CPError(400, f"unknown frameworks {unknown}; see /v1/mapping")
+        if custody not in CUSTODY:
+            raise CPError(400, f"custody must be one of {CUSTODY}")
+        if custody == "operator":
+            if not evidence_endpoint or not evidence_endpoint.startswith(
+                    ("https://", "http://127.0.0.1", "http://localhost", "local:")):
+                raise CPError(400, "operator custody needs an https evidence_endpoint (the operator's evidence node)")
+        elif evidence_endpoint:
+            raise CPError(400, "evidence_endpoint applies to operator custody only")
         with self._tx():
             if self.db.execute("SELECT 1 FROM operations WHERE operation_id=?", (operation_id,)).fetchone():
                 raise CPError(409, f"operation {operation_id} already registered")
-            self.db.execute("INSERT INTO operations VALUES (?,?,?,?,?,?,?,?,?)",
+            self.db.execute("INSERT INTO operations (operation_id, org_id, name, sector, autonomy_level, jurisdictions, "
+                            "frameworks, description, registered_at, industries, custody, evidence_endpoint) "
+                            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                             (operation_id, p.org_id, name, sector, autonomy_level, json.dumps(jurisdictions or []),
-                             json.dumps(frameworks), description, _now()))
+                             json.dumps(frameworks), description, _now(), json.dumps(industries), custody,
+                             evidence_endpoint))
         return self.operation(operation_id)
 
     def operation(self, operation_id: str) -> dict:
@@ -280,7 +311,8 @@ class ControlPlane:
                       "WHERE operation_id=?", operation_id)
         if r is None:
             raise CPError(404, f"no operation {operation_id}")
-        d = dict(r) | {"jurisdictions": json.loads(r["jurisdictions"]), "frameworks": json.loads(r["frameworks"])}
+        d = dict(r) | {"jurisdictions": json.loads(r["jurisdictions"]), "frameworks": json.loads(r["frameworks"]),
+                       "industries": json.loads(r["industries"])}
         seq, head = self.head(operation_id)
         return d | {"records": seq, "head": head}
 
@@ -297,12 +329,15 @@ class ControlPlane:
     def submit(self, p: Principal, operation_id: str, sub: dict) -> dict:
         """Verify and countersign one operator-signed record. Returns the control plane's signed ingest receipt."""
         self._need(p, "records.submit")
-        op = self._one("SELECT org_id FROM operations WHERE operation_id=?", operation_id)
+        op = self._one("SELECT org_id, custody FROM operations WHERE operation_id=?", operation_id)
         if op is None:
             raise CPError(404, f"no operation {operation_id}")
         if op["org_id"] != p.org_id:
             raise CPError(403, "operators may only submit evidence for their own operations")
+        hosted = op["custody"] == "operator"
         env, fields, salts = sub.get("envelope") or {}, sub.get("fields") or {}, sub.get("salts") or {}
+        if hosted and (fields or salts):
+            raise CPError(400, "this operation is operator-hosted: submit the signed envelope only, never content")
         if env.get("format") != proofs.RECORD_FORMAT or set(env) != set(proofs.ENVELOPE_KEYS):
             raise CPError(400, "envelope is not an aiqf-cp-record/1 header")
         if env["org_id"] != p.org_id or env["operation_id"] != operation_id:
@@ -315,15 +350,18 @@ class ControlPlane:
             raise CPError(400, f"fields {sorted(extra)} are not defined for {rtype}")
         if set(salts) != set(fields):
             raise CPError(400, "every field needs exactly one salt")
+        if not hosted and not fields:
+            raise CPError(400, "this operation is in control-plane custody: submit fields and salts")
         try:
             _t(env["occurred_at"])
         except (TypeError, ValueError):
             raise CPError(400, "occurred_at must be an ISO-8601 time") from None
         if env["refs"] != sorted(set(env["refs"])):
             raise CPError(400, "refs must be sorted and unique")
-        _, _, commitment = proofs.commit(fields, salts)
-        if commitment != env["commitment"]:
+        if not hosted and proofs.commit(fields, salts)[2] != env["commitment"]:
             raise CPError(400, "fields and salts do not reproduce the envelope's commitment")
+        if hosted and not (isinstance(env["commitment"], str) and len(env["commitment"]) == 64):
+            raise CPError(400, "commitment must be a SHA-256 hex digest")
         h = proofs.envelope_hash(env)
         received = _now()
         pub = self._key_ok(p.org_id, sub.get("operator_key_id", ""), received)
@@ -350,8 +388,9 @@ class ControlPlane:
                              canonical(env).decode(), h, sub["operator_signature"], sub["operator_key_id"],
                              json.dumps(ingest)))
             self.db.executemany("INSERT INTO record_refs VALUES (?,?)", [(env["record_id"], r) for r in env["refs"]])
-            self.db.execute("INSERT INTO vault VALUES (?,?,?)",
-                            (env["record_id"], canonical(fields).decode(), canonical(salts).decode()))
+            if not hosted:
+                self.db.execute("INSERT INTO vault VALUES (?,?,?)",
+                                (env["record_id"], canonical(fields).decode(), canonical(salts).decode()))
         return ingest
 
     def checkpoint(self, operation_id: str) -> dict:
@@ -362,10 +401,12 @@ class ControlPlane:
                               "head": head, "at": _now()}, self.signer)
 
     def verify_operation(self, operation_id: str) -> dict:
-        """Recheck every record of the operation: envelope hash, chain link, commitment over the vaulted fields,
-        operator signature and the control plane's ingest countersignature."""
+        """Recheck every record of the operation: envelope hash, chain link, operator signature, the control
+        plane's ingest countersignature and - in control-plane custody - the commitment over the vaulted fields.
+        In operator custody the content is checked by whoever receives a disclosure, against these seals."""
+        custodial = self.operation(operation_id)["custody"] == "control_plane"
         prev, n = proofs.GENESIS, 0
-        for r in self._all("SELECT r.*, v.fields, v.salts FROM records r JOIN vault v USING (record_id) "
+        for r in self._all("SELECT r.*, v.fields, v.salts FROM records r LEFT JOIN vault v USING (record_id) "
                            "WHERE operation_id=? ORDER BY seq", operation_id):
             env = json.loads(r["envelope"])
             problems = []
@@ -374,7 +415,9 @@ class ControlPlane:
                 problems.append("envelope altered")
             if env["prev"] != prev or env["seq"] != n + 1:
                 problems.append("chain link broken")
-            if proofs.commit(json.loads(r["fields"]), json.loads(r["salts"]))[2] != env["commitment"]:
+            if custodial and r["fields"] is None:
+                problems.append("content missing from the vault")
+            elif custodial and proofs.commit(json.loads(r["fields"]), json.loads(r["salts"]))[2] != env["commitment"]:
                 problems.append("stored fields do not match the signed commitment")
             pub = self.public_key(r["operator_key_id"])
             if pub is None or not verify(pub, bytes.fromhex(h), r["operator_signature"]):
@@ -386,7 +429,7 @@ class ControlPlane:
             if problems:
                 return {"valid": False, "records": n, "broken_at": env.get("record_id"), "problems": problems}
             prev, n = h, n + 1
-        return {"valid": True, "records": n, "head": prev}
+        return {"valid": True, "records": n, "head": prev, "content_checked": custodial}
 
     # ------------------------------------------------------------------ disclosure grants
     def create_grant(self, p: Principal, terms: dict, signature: str, kid: str) -> dict:
@@ -486,8 +529,8 @@ class ControlPlane:
 
     # ------------------------------------------------------------------ disclosure
     def _record(self, record_id: str) -> sqlite3.Row:
-        r = self._one("SELECT r.*, v.fields, v.salts FROM records r JOIN vault v USING (record_id) WHERE record_id=?",
-                      record_id)
+        r = self._one("SELECT r.*, v.fields, v.salts, o.custody FROM records r JOIN operations o USING (operation_id) "
+                      "LEFT JOIN vault v USING (record_id) WHERE record_id=?", record_id)
         if r is None:
             raise CPError(404, f"no record {record_id}")
         return r
@@ -496,16 +539,45 @@ class ControlPlane:
         t = g["terms"]
         return _t(t["data_from"]) <= _t(occurred_at) <= _t(t["data_to"])
 
+    @staticmethod
+    def _seal(r: sqlite3.Row) -> dict:
+        env = json.loads(r["envelope"])
+        return {"envelope": env, "envelope_hash": r["envelope_hash"], "operator_signature": r["operator_signature"],
+                "operator_key_id": r["operator_key_id"], "ingest": json.loads(r["ingest"])}
+
     def _proof(self, r: sqlite3.Row, allowed) -> dict:
         env = json.loads(r["envelope"])
         proof = proofs.disclose(env, r["operator_signature"], r["operator_key_id"], json.loads(r["fields"]),
                                 json.loads(r["salts"]), allowed)
         return proof | {"ingest": json.loads(r["ingest"])}
 
+    def _token(self, p: Principal, g: dict, purpose: str, record_rows, audit_id: str | None = None,
+               where: dict | None = None) -> dict:
+        """A signed, short-lived, single-use disclosure token for an operator-hosted operation. Bound to the
+        regulator's registered keys (proof of possession) and to the exact grant terms the operator signed."""
+        types = sorted({r["record_type"] for r in record_rows})
+        keys = [k["public_pem"] for k in self._all("SELECT public_pem FROM participant_keys WHERE org_id=? AND "
+                                                   "compromised_after IS NULL", p.org_id)]
+        if not keys:
+            raise CPError(403, "your organisation has no active signing key to redeem disclosure tokens")
+        now = datetime.now(UTC)
+        op = self.operation(g["operation_id"])
+        return proofs.signed({"format": "aiqf-cp-disclosure-token/1", "token_id": f"tok-{uuid.uuid4().hex}",
+                              "grant_id": g["grant_id"], "terms_hash": g["terms_hash"], "regulator_org": p.org_id,
+                              "actor": p.actor, "regulator_keys": keys, "operator_org": g["operator_org"],
+                              "operation_id": g["operation_id"], "evidence_endpoint": op["evidence_endpoint"],
+                              "purpose": purpose, "audit_id": audit_id, "where": where or {},
+                              "records": [r["record_id"] for r in record_rows],
+                              "scope": {t: g["terms"]["scope"][t] for t in types},
+                              "issued_at": now.isoformat(timespec="seconds"),
+                              "expires_at": (now + TOKEN_TTL).isoformat(timespec="seconds")}, self.signer)
+
     def query(self, p: Principal, grant_id: str, *, record_types: list[str] | None = None,
               occurred_from: str | None = None, occurred_to: str | None = None, where: dict | None = None,
               limit: int = 100) -> dict:
-        """Live query: every matching record, disclosed within the grant's scope, each with its proof."""
+        """Live query within one grant. Control-plane custody: every matching record, disclosed within scope, each
+        with its proof. Operator custody: the seals of the records in scope and a token to redeem at the operator's
+        evidence node; the regulator's client verifies each disclosure against its seal and applies ``where``."""
         g = self._use_grant(p, grant_id, "disclosure.query", "disclosure.query")
         scope = g["terms"]["scope"]
         types = record_types or list(scope)
@@ -525,13 +597,29 @@ class ControlPlane:
         t = g["terms"]
         lo = max(_t(t["data_from"]), _t(occurred_from)) if occurred_from else _t(t["data_from"])
         hi = min(_t(t["data_to"]), _t(occurred_to)) if occurred_to else _t(t["data_to"])
-        rows = self._all("SELECT r.*, v.fields, v.salts FROM records r JOIN vault v USING (record_id) "
+        rows = self._all("SELECT r.*, v.fields, v.salts FROM records r LEFT JOIN vault v USING (record_id) "
                          f"WHERE operation_id=? AND record_type IN ({','.join('?' * len(types))}) ORDER BY seq",  # nosec B608
                          g["operation_id"], *types)
+        rows = [r for r in rows if lo <= _t(r["occurred_at"]) <= hi]
+        custody = self.operation(g["operation_id"])["custody"]
+        base = {"grant_id": grant_id, "operation_id": g["operation_id"], "custody": custody,
+                "checkpoint": self.checkpoint(g["operation_id"])}
+        if custody == "operator":
+            rows = rows[:limit]
+            token = self._token(p, g, "query", rows, where=where)
+            receipt = self._log(p, "disclosure.authorised", "released", operator_org=g["operator_org"], detail={
+                "grant_id": grant_id, "token_id": token["statement"]["token_id"], "record_types": types,
+                "where": where or {}, "window": [lo.isoformat(), hi.isoformat()],
+                "authorised": [{"record_id": r["record_id"], "fields": sorted(scope[r["record_type"]])} for r in rows]})
+            seals = []
+            for r in rows:
+                outbound, inbound = self._neighbours(r["record_id"])
+                seals.append(self._seal(r) | {"outbound_types": [x["record_type"] for x in outbound],
+                                              "inbound_types": [x["record_type"] for x in inbound]})
+            return base | {"count": len(rows), "seals": seals, "token": token,
+                           "where": where or {}, "access_receipt": receipt}
         out = []
         for r in rows:
-            if not (lo <= _t(r["occurred_at"]) <= hi):
-                continue
             fields = json.loads(r["fields"])
             if any(fields.get(k) != v for k, v in (where or {}).items()):
                 continue
@@ -542,8 +630,7 @@ class ControlPlane:
             "grant_id": grant_id, "operation_id": g["operation_id"], "record_types": types, "where": where or {},
             "window": [lo.isoformat(), hi.isoformat()],
             "disclosed": [{"record_id": x["envelope"]["record_id"], "fields": sorted(x["disclosed"])} for x in out]})
-        return {"grant_id": grant_id, "operation_id": g["operation_id"], "count": len(out), "records": out,
-                "checkpoint": self.checkpoint(g["operation_id"]), "access_receipt": receipt}
+        return base | {"count": len(out), "records": out, "access_receipt": receipt}
 
     # ------------------------------------------------------------------ decision pathway traceability
     def _neighbours(self, record_id: str) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
@@ -553,31 +640,24 @@ class ControlPlane:
                             "ON r.record_id = x.record_id WHERE x.ref_id=?", record_id)
         return outbound, inbound
 
-    def evaluate_rules(self, record_type: str, record_id: str, fields: dict, scope: dict | None = None) -> list[dict]:
-        """Pathway rules for one record. ``scope`` (a grant scope) decides whether the regulator can check the
-        result from disclosed data (basis "verified") or must rely on the control plane's evaluation ("attested")."""
+    def evaluate_rules(self, record_type: str, record_id: str, fields: dict | None,
+                       scope: dict | None = None) -> list[dict]:
+        """Pathway rules for one record (shared engine: aiqf.controlplane.assessment). ``fields`` None = seals
+        only (operator custody): rules that need content are returned as pending_disclosure."""
         outbound, inbound = self._neighbours(record_id)
-        out = []
-        for rule in self.map.rules.values():
-            applies = rule.applies(record_type, fields)
-            if applies is False:
-                continue
-            visible = set(scope.get(record_type, [])) if scope is not None else {"*"}
-            used = [f for f in (rule.field, rule.from_field, rule.to_field) if f]
-            basis = "verified" if ("*" in visible or all(f in visible for f in used)) else "attested"
-            if applies is None:
-                out.append({"rule": rule.id, "title": rule.title, "result": "indeterminate",
-                            "detail": f"{rule.field} not recorded", "basis": basis})
-                continue
-            ok, detail = rule.holds(fields, [r["record_type"] for r in outbound], [r["record_type"] for r in inbound])
-            out.append({"rule": rule.id, "title": rule.title, "result": "pass" if ok else "fail", "detail": detail,
-                        "basis": basis})
-        return out
+        visible = None if scope is None else scope.get(record_type, [])
+        return assessment.rule_results(self.map, record_type, fields, [r["record_type"] for r in outbound],
+                                       [r["record_type"] for r in inbound], visible)
+
+    @staticmethod
+    def _fields(r: sqlite3.Row) -> dict | None:
+        return None if r["fields"] is None else json.loads(r["fields"])
 
     def trace(self, p: Principal, grant_id: str, record_id: str, depth: int = 2) -> dict:
         """The decision pathway around one record: the records it cites (model certificate, policy, ...) and the
-        records that cite it (human oversight, incidents, ...). Records within scope are disclosed with proofs;
-        the others appear as signed envelopes only - the pathway is visible even where its content is not."""
+        records that cite it (human oversight, incidents, ...). Records within scope are disclosed with proofs
+        (control-plane custody) or authorised by a token (operator custody); the others appear as signed envelopes
+        only - the pathway is visible even where its content is not."""
         g = self._use_grant(p, grant_id, "trace", "disclosure.query")
         scope = g["terms"]["scope"]
         root = self._record(record_id)
@@ -586,9 +666,10 @@ class ControlPlane:
             self._log(p, "trace", "refused", operator_org=g["operator_org"],
                       detail={"grant_id": grant_id, "record_id": record_id, "reason": "record outside grant"})
             raise CPError(403, f"record {record_id} is outside grant {grant_id}")
+        hosted = root["custody"] == "operator"
         # Directional walk: provenance follows citations backwards (decision -> certificate -> ...), consequences
         # follow them forwards (decision <- human review <- incident). Never sideways through a shared certificate.
-        nodes, edges, frontier, seen = {}, [], [(record_id, "both")], {record_id}
+        nodes, edges, frontier, seen, in_scope = {}, [], [(record_id, "both")], {record_id}, []
         for level in range(depth + 1):
             nxt = []
             for rid, direction in frontier:
@@ -597,15 +678,18 @@ class ControlPlane:
                 node = {"record_id": rid, "record_type": r["record_type"], "occurred_at": r["occurred_at"],
                         "depth": level, "relation": {"both": "root", "out": "provenance", "in": "consequence"}[direction],
                         "disclosed": disclosed}
-                if disclosed:
+                if disclosed and not hosted:
                     node["proof"] = self._proof(r, scope[r["record_type"]])
                 else:
-                    node["envelope"] = json.loads(r["envelope"])
-                    node["operator_signature"] = r["operator_signature"]
-                    node["operator_key_id"] = r["operator_key_id"]
-                    node["withheld_reason"] = ("record type not in grant scope" if r["record_type"] not in scope
-                                               else "outside the grant's data window")
-                node["rules"] = self.evaluate_rules(r["record_type"], rid, json.loads(r["fields"]), scope)
+                    node |= {"envelope": json.loads(r["envelope"]), "operator_signature": r["operator_signature"],
+                             "operator_key_id": r["operator_key_id"]}
+                    if disclosed:
+                        node |= {"envelope_hash": r["envelope_hash"], "ingest": json.loads(r["ingest"])}
+                        in_scope.append(r)
+                    else:
+                        node["withheld_reason"] = ("record type not in grant scope" if r["record_type"] not in scope
+                                                   else "outside the grant's data window")
+                node["rules"] = self.evaluate_rules(r["record_type"], rid, self._fields(r), scope)
                 nodes[rid] = node
                 if level == depth:
                     continue
@@ -620,18 +704,41 @@ class ControlPlane:
                         nxt.append((n["record_id"], d))
             frontier = nxt
         edges = [dict(e) for e in {(e["from"], e["to"]): e for e in edges}.values()]
-        receipt = self._log(p, "trace", "released", operator_org=g["operator_org"], detail={
+        out = {"root": record_id, "custody": root["custody"], "nodes": list(nodes.values()), "edges": edges}
+        if hosted:
+            out["token"] = self._token(p, g, "trace", in_scope)
+        out["access_receipt"] = self._log(p, "trace", "released", operator_org=g["operator_org"], detail={
             "grant_id": grant_id, "record_id": record_id,
-            "disclosed": [{"record_id": k, "fields": sorted(v["proof"]["disclosed"])}
-                          for k, v in nodes.items() if v["disclosed"]],
-            "envelopes_only": [k for k, v in nodes.items() if not v["disclosed"]]})
-        return {"root": record_id, "nodes": list(nodes.values()), "edges": edges, "access_receipt": receipt}
+            ("authorised" if hosted else "disclosed"): [
+                {"record_id": k, "fields": sorted(scope[v["record_type"]])} for k, v in nodes.items() if v["disclosed"]],
+            "envelopes_only": [k for k, v in nodes.items() if not v["disclosed"]],
+            **({"token_id": out["token"]["statement"]["token_id"]} if hosted else {})})
+        return out
 
     # ------------------------------------------------------------------ compliance alignment
+    def assessment_records(self, operation_id: str, g: dict | None = None) -> list[dict]:
+        """Records in the shape the shared assessment engine takes. Content only in control-plane custody."""
+        rows = self._all("SELECT r.record_id, r.record_type, r.occurred_at, v.fields FROM records r "
+                         "LEFT JOIN vault v USING (record_id) WHERE operation_id=? ORDER BY seq", operation_id)
+        refs = self._all("SELECT x.record_id, x.ref_id, a.record_type AS src, b.record_type AS dst FROM record_refs x "
+                         "JOIN records a ON a.record_id = x.record_id JOIN records b ON b.record_id = x.ref_id "
+                         "WHERE a.operation_id=?", operation_id)
+        out_t: dict[str, list[str]] = {}
+        in_t: dict[str, list[str]] = {}
+        for x in refs:
+            out_t.setdefault(x["record_id"], []).append(x["dst"])
+            in_t.setdefault(x["ref_id"], []).append(x["src"])
+        return [{"record_id": r["record_id"], "record_type": r["record_type"], "occurred_at": r["occurred_at"],
+                 "fields": self._fields(r), "outbound_types": out_t.get(r["record_id"], []),
+                 "inbound_types": in_t.get(r["record_id"], [])}
+                for r in rows if g is None or self._in_window(g, r["occurred_at"])]
+
     def compliance(self, p: Principal, operation_id: str | None = None, *, grant_id: str | None = None,
                    framework: str | None = None) -> dict:
         """Requirement-by-requirement alignment from evidence. Operators see their full estate; a regulator sees
-        it through one grant, where evidence outside the grant is reported as not_disclosed (never as missing)."""
+        it through one grant, where evidence outside the grant is reported as not_disclosed (never as missing).
+        In operator custody the control plane evaluates structure and seals only; content-dependent rules are
+        pending_disclosure until the regulator's client (or the operator's own node) completes them."""
         self._need(p, "compliance.read")
         scope, g = None, None
         if p.kind == "regulator":
@@ -645,79 +752,28 @@ class ControlPlane:
         frameworks = [framework] if framework else (op["frameworks"] or list(self.map.frameworks))
         if any(f not in self.map.frameworks for f in frameworks):
             raise CPError(400, f"unknown framework {framework}")
-        rows = self._all("SELECT r.record_id, r.record_type, r.occurred_at, v.fields FROM records r "
-                         "JOIN vault v USING (record_id) WHERE operation_id=? ORDER BY seq", op["operation_id"])
-        if g:
-            rows = [r for r in rows if self._in_window(g, r["occurred_at"])]
-        counts: dict[str, int] = {}
-        for r in rows:
-            counts[r["record_type"]] = counts.get(r["record_type"], 0) + 1
-        rule_results: dict[str, dict] = {k: {"pass": 0, "fail": [], "indeterminate": 0, "basis": set()}
-                                         for k in self.map.rules}
-        for r in rows:
-            for res in self.evaluate_rules(r["record_type"], r["record_id"], json.loads(r["fields"]), scope):
-                rr = rule_results[res["rule"]]
-                rr["basis"].add(res["basis"])
-                if res["result"] == "pass":
-                    rr["pass"] += 1
-                elif res["result"] == "fail":
-                    rr["fail"].append(r["record_id"])
-                else:
-                    rr["indeterminate"] += 1
         integrity = self.verify_operation(op["operation_id"])
-        checks = {"chain_integrity": integrity["valid"], "anchored": integrity["valid"] and integrity["records"] > 0}
-        reqs = []
-        for req in self.map.requirements:
-            if req.framework not in frameworks:
-                continue
-            ev, problems, hidden = {}, [], []
-            for e in req.evidence:
-                if scope is not None and e not in scope:
-                    ev[e] = "not_in_grant"
-                    hidden.append(e)
-                else:
-                    ev[e] = counts.get(e, 0)
-                    if not ev[e]:
-                        problems.append(f"no {e} records in the period")
-            rules = {}
-            for rid in req.rules:
-                rr, rule = rule_results[rid], self.map.rules[rid]
-                if scope is not None and rule.record_type not in scope:
-                    rules[rid] = {"result": "not_in_grant"}
-                    hidden.append(rid)
-                    continue
-                res = "fail" if rr["fail"] else ("pass" if rr["pass"] else "not_applicable")
-                rules[rid] = {"result": res, "passed": rr["pass"], "failed": rr["fail"],
-                              "indeterminate": rr["indeterminate"], "basis": sorted(rr["basis"])}
-                if rr["fail"]:
-                    problems.append(f"{rid} fails on {len(rr['fail'])} record(s): {rule.title}")
-            chk = {c: checks[c] for c in req.checks}
-            problems += [f"integrity check {c} fails" for c, ok in chk.items() if not ok]
-            failed = any(r.get("result") == "fail" for r in rules.values()) or not all(chk.values())
-            present = [e for e in req.evidence if isinstance(ev.get(e), int) and ev[e] > 0]
-            if failed:
-                status = "not_met"
-            elif hidden:
-                status = "not_disclosed"
-            elif len(present) == len(req.evidence):
-                status = "met"
-            else:
-                status = "partial" if present else "not_met"
-            reqs.append({"id": req.id, "framework": req.framework, "ref": req.ref, "title": req.title,
-                         "status": status, "evidence": ev, "rules": rules, "checks": chk, "problems": problems,
-                         "not_disclosed": hidden})
-        summary: dict[str, int] = {}
-        for r in reqs:
-            summary[r["status"]] = summary.get(r["status"], 0) + 1
-        result = {"operation_id": op["operation_id"], "view": "regulator" if scope is not None else "operator",
-                  "grant_id": grant_id if scope is not None else None, "frameworks": frameworks,
-                  "assessed_at": _now(), "summary": summary, "integrity": integrity, "requirements": reqs,
-                  "disclaimer": self.map.public()["disclaimer"]}
+        records = self.assessment_records(op["operation_id"], g)
+        res = assessment.assess(self.map, records, frameworks, scope=scope,
+                                checks={"chain_integrity": integrity["valid"],
+                                        "anchored": integrity["valid"] and integrity["records"] > 0})
+        result = {"operation_id": op["operation_id"], "custody": op["custody"], "industries": op["industries"],
+                  "view": "regulator" if scope is not None else "operator",
+                  "grant_id": grant_id if scope is not None else None, "assessed_at": _now(), **res,
+                  "integrity": integrity, "disclaimer": self.map.public()["disclaimer"]}
         if g:
             result["access_receipt"] = self._log(p, "compliance", "released", operator_org=g["operator_org"],
                                                  detail={"grant_id": grant_id, "frameworks": frameworks,
-                                                         "summary": summary})
+                                                         "summary": res["summary"]})
         return result
+
+    def grant_coverage(self, p: Principal, grant_id: str, frameworks: list[str] | None = None) -> dict:
+        """Is this grant enough for the regulator to assess the operation's frameworks? For both parties."""
+        g = self.grant(grant_id)
+        if p.org_id not in (g["operator_org"], g["regulator_org"]):
+            raise CPError(404, f"no grant {grant_id}")
+        fw = frameworks or self.operation(g["operation_id"])["frameworks"]
+        return {"grant_id": grant_id, **assessment.coverage(self.map, g["terms"]["scope"], fw)}
 
     # ------------------------------------------------------------------ random audits
     @staticmethod
@@ -728,7 +784,9 @@ class ControlPlane:
     def audit(self, p: Principal, grant_id: str, *, nonce: str, sample_size: int = 10,
               record_type: str = "decision_receipt") -> dict:
         """An unannounced audit. The sample is fixed by the regulator's nonce and the control plane's deterministic
-        Ed25519 signature over the frozen population, so neither side can steer it and anyone can recompute it."""
+        Ed25519 signature over the frozen population, so neither side can steer it and anyone can recompute it.
+        Operator custody: the report is a signed audit plan (sample, seals, token, structural results); the
+        regulator's client redeems the token at the operator's node and files its findings (``file_audit``)."""
         g = self._use_grant(p, grant_id, "audit", "audits.run")
         t, scope = g["terms"], g["terms"]["scope"]
         try:
@@ -760,40 +818,50 @@ class ControlPlane:
         seed_signature = self.signer.current().sign(bytes.fromhex(sha256(canonical(seed_statement))))
         seed = sha256(seed_signature.encode())
         chosen = self.sample(seed, population, sample_size)
-        samples, findings = [], []
+        custody = self.operation(g["operation_id"])["custody"]
+        samples, findings, chosen_rows = [], [], []
         for rid in chosen:
             r = self._record(rid)
-            proof = self._proof(r, scope[record_type])
-            pub = self.public_key(r["operator_key_id"])
-            ok, probs = proofs.verify_disclosure(proof, pub)
-            rules = self.evaluate_rules(record_type, rid, json.loads(r["fields"]), scope)
+            chosen_rows.append(r)
+            rules = self.evaluate_rules(record_type, rid, self._fields(r), scope)
             outbound, inbound = self._neighbours(rid)
             for x in rules:
                 if x["result"] == "fail":
                     findings.append({"record_id": rid, "rule": x["rule"], "title": x["title"], "detail": x["detail"],
                                      "basis": x["basis"]})
-            if not ok:
-                findings.append({"record_id": rid, "rule": "PROOF", "title": "disclosure proof failed",
-                                 "detail": "; ".join(probs), "basis": "verified"})
-            samples.append({"record_id": rid, "proof": proof, "proof_valid": ok, "rules": rules,
-                            "pathway": {"cites": [dict(x) for x in outbound], "cited_by": [dict(x) for x in inbound]}})
+            entry = {"record_id": rid, "rules": rules,
+                     "pathway": {"cites": [dict(x) for x in outbound], "cited_by": [dict(x) for x in inbound]}}
+            if custody == "operator":
+                entry["seal"] = self._seal(r)
+            else:
+                proof = self._proof(r, scope[record_type])
+                ok, probs = proofs.verify_disclosure(proof, self.public_key(r["operator_key_id"]))
+                if not ok:
+                    findings.append({"record_id": rid, "rule": "PROOF", "title": "disclosure proof failed",
+                                     "detail": "; ".join(probs), "basis": "verified"})
+                entry |= {"proof": proof, "proof_valid": ok}
+            samples.append(entry)
         integrity = self.verify_operation(g["operation_id"])
         if not integrity["valid"]:
             findings.append({"record_id": integrity.get("broken_at"), "rule": "INTEGRITY",
                              "title": "evidence chain integrity", "detail": "; ".join(integrity["problems"]),
                              "basis": "attested"})
         compliance = self.compliance(p, grant_id=grant_id)
+        pending = sum(x["result"] == "pending_disclosure" for s_ in samples for x in s_["rules"])
+        outcome = "findings" if findings else ("awaiting_disclosure" if custody == "operator" else "no_findings")
         report = {"format": "aiqf-cp-audit-report/1", "audit_id": audit_id, "regulator_org": p.org_id,
                   "auditor": p.actor, "operator_org": g["operator_org"], "operation_id": g["operation_id"],
-                  "grant_id": grant_id, "opened_at": _now(), "notice_given": False,
+                  "grant_id": grant_id, "custody": custody, "opened_at": _now(), "notice_given": False,
                   "seed_statement": seed_statement, "seed_signature": seed_signature, "population": population,
                   "sample": chosen, "checkpoint": checkpoint, "integrity": integrity,
-                  "results": {"sampled": len(chosen), "proofs_valid": sum(s["proof_valid"] for s in samples),
-                              "findings": len(findings),
-                              "outcome": "no_findings" if not findings else "findings"},
+                  "results": {"sampled": len(chosen),
+                              "proofs_valid": None if custody == "operator" else sum(s_["proof_valid"] for s_ in samples),
+                              "rules_pending_disclosure": pending, "findings": len(findings), "outcome": outcome},
                   "findings": findings, "compliance_summary": compliance["summary"],
                   "compliance": [{k: r[k] for k in ("id", "framework", "ref", "status", "problems")}
                                  for r in compliance["requirements"]]}
+        if custody == "operator":
+            report["token"] = self._token(p, g, "audit", chosen_rows, audit_id)
         signed_report = proofs.signed(report, self.signer)
         with self._tx():
             self.db.execute("INSERT INTO audits VALUES (?,?,?,?,?,?)",
@@ -801,18 +869,73 @@ class ControlPlane:
                              json.dumps(signed_report)))
         self._log(p, "audit", "released", operator_org=g["operator_org"], detail={
             "grant_id": grant_id, "audit_id": audit_id, "sample": chosen, "findings": len(findings),
-            "report_hash": signed_report["statement_hash"]})
+            "report_hash": signed_report["statement_hash"], "custody": custody})
         return signed_report | {"samples": samples}
+
+    def file_audit(self, p: Principal, audit_id: str, findings: dict, fulfilment: dict) -> dict:
+        """Close an operator-custody audit: the regulator files its signed findings together with the operator's
+        signed fulfilment receipt. The control plane checks both signatures, that the fulfilment answers this
+        audit's token and covers exactly its sample with the sealed envelopes, records any record the operator
+        did not disclose as a finding, and countersigns the closure. No content reaches the control plane."""
+        self._need(p, "audits.run")
+        r = self._one("SELECT * FROM audits WHERE audit_id=?", audit_id)
+        if r is None or r["regulator_org"] != p.org_id:
+            raise CPError(404, f"no audit {audit_id} of yours")
+        rep = json.loads(r["report"])
+        st = rep["statement"]
+        if st["custody"] != "operator":
+            raise CPError(400, "only operator-custody audits are completed by filing")
+        if self._one("SELECT 1 FROM audit_filings WHERE audit_id=?", audit_id):
+            raise CPError(409, "findings already filed for this audit")
+        fs = findings.get("statement") or {}
+        if fs.get("format") != "aiqf-regulator-audit-findings/1" or fs.get("audit_id") != audit_id or \
+                fs.get("report_hash") != rep["statement_hash"]:
+            raise CPError(400, "findings must be an aiqf-regulator-audit-findings/1 statement for this report")
+        pub = self._key_ok(p.org_id, findings.get("key_id", ""), _now())
+        if not proofs.verify_signed(findings, pub):
+            raise CPError(400, "regulator signature over the findings is invalid")
+        ful = fulfilment.get("statement") or {}
+        opk = self._key_ok(st["operator_org"], fulfilment.get("key_id", ""), ful.get("at") or _now())
+        if not proofs.verify_signed(fulfilment, opk) or ful.get("token_id") != st["token"]["statement"]["token_id"]:
+            raise CPError(400, "fulfilment receipt is not the operator's signed answer to this audit's token")
+        seals = {x["record_id"]: x["envelope_hash"]
+                 for x in self._all(f"SELECT record_id, envelope_hash FROM records WHERE record_id IN "  # nosec B608
+                                    f"({','.join('?' * len(st['sample']))})", *st["sample"])} if st["sample"] else {}
+        wrong = [d["record_id"] for d in ful["disclosed"] if seals.get(d["record_id"]) != d["envelope_hash"]]
+        if wrong:
+            raise CPError(400, f"fulfilment discloses records that do not match their seals: {wrong}")
+        disclosed = {d["record_id"] for d in ful["disclosed"]}
+        withheld = [rid for rid in st["sample"] if rid not in disclosed]
+        cp_findings = [{"record_id": rid, "rule": "NONDISCLOSURE", "title": "sampled record not disclosed by operator",
+                        "detail": "absent from the operator's signed fulfilment", "basis": "verified"}
+                       for rid in withheld]
+        all_findings = st["findings"] + fs.get("findings", []) + cp_findings
+        closure = proofs.signed({"format": "aiqf-cp-audit-closure/1", "audit_id": audit_id,
+                                 "report_hash": rep["statement_hash"], "findings_hash": findings["statement_hash"],
+                                 "fulfilment_hash": fulfilment["statement_hash"], "filed_by": p.actor,
+                                 "filed_at": _now(), "withheld_by_operator": withheld,
+                                 "findings": len(all_findings),
+                                 "outcome": "findings" if all_findings else "no_findings"}, self.signer)
+        filing = {"findings": findings, "fulfilment": fulfilment, "closure": closure}
+        with self._tx():
+            self.db.execute("INSERT INTO audit_filings VALUES (?,?,?)", (audit_id, _now(), json.dumps(filing)))
+        self._log(p, "audit.filed", "released", operator_org=st["operator_org"], detail={
+            "audit_id": audit_id, "findings": len(all_findings), "withheld_by_operator": withheld,
+            "closure_hash": closure["statement_hash"]})
+        return filing
 
     def get_audit(self, p: Principal, audit_id: str) -> dict:
         r = self._one("SELECT * FROM audits WHERE audit_id=?", audit_id)
         if r is None or p.org_id not in (r["regulator_org"], r["operator_org"]):
             raise CPError(404, f"no audit {audit_id}")
-        return json.loads(r["report"])
+        rep = json.loads(r["report"])
+        f = self._one("SELECT filing FROM audit_filings WHERE audit_id=?", audit_id)
+        return rep | ({"filing": json.loads(f["filing"])} if f else {})
 
     def audits(self, p: Principal) -> list[dict]:
         return [{k: r[k] for k in ("audit_id", "regulator_org", "operator_org", "operation_id", "opened_at")} |
-                {"outcome": json.loads(r["report"])["statement"]["results"]["outcome"]}
+                {"outcome": self.get_audit(p, r["audit_id"]).get("filing", {}).get("closure", {}).get(
+                    "statement", {}).get("outcome") or json.loads(r["report"])["statement"]["results"]["outcome"]}
                 for r in self._all("SELECT * FROM audits WHERE regulator_org=? OR operator_org=? ORDER BY opened_at",
                                    p.org_id, p.org_id)]
 

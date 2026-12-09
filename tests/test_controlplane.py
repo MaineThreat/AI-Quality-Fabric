@@ -16,7 +16,7 @@ from aiqf.control.signing import Signer, canonical, sha256
 from aiqf.controlplane import mapping, proofs
 from aiqf.controlplane.api import create_controlplane_app
 from aiqf.controlplane.connector import ConnectorError, OperatorConnector
-from aiqf.controlplane.demo import PLANTED, DirectTransport, seed
+from aiqf.controlplane.demo import PLANTED, PLANTED_NOT_MET, DirectTransport, seed
 from aiqf.controlplane.service import ControlPlane, CPError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -226,16 +226,16 @@ def test_trace_shows_the_signed_pathway_and_withholds_out_of_scope_content(estat
 
 
 # ---------------------------------------------------------------- regulatory mapping and compliance alignment
-def test_compliance_finds_the_planted_gaps_in_both_views(estate):
+def test_compliance_finds_exactly_the_planted_gaps_in_both_views(estate):
     cp = estate["cp"]
     planted = PLANTED[OP_BANK]
     for view in (cp.compliance(estate["who"][BANK], OP_BANK), cp.compliance(estate["who"][FSA], grant_id=G_BANK)):
         st = {r["id"]: r for r in view["requirements"]}
-        assert st["EUAI-14"]["status"] == "not_met" and len(st["EUAI-14"]["rules"]["PW-3"]["failed"]) == planted["PW-3"]
-        assert st["EUAI-73"]["status"] == "not_met" and len(st["EUAI-73"]["rules"]["PW-4"]["failed"]) == planted["PW-4"]
-        assert st["SR117-VAL"]["status"] == "met" and st["EUAI-12"]["status"] == "met"
-    clean = cp.compliance(estate["who"][NW], OP_NW)
-    assert clean["summary"] == {"met": len(clean["requirements"])}, clean["summary"]
+        assert {k for k, r in st.items() if r["status"] != "met"} == PLANTED_NOT_MET[OP_BANK]
+        assert len(st["EUAI-14"]["rules"]["PW-3"]["failed"]) == planted["PW-3"]
+        assert len(st["EUAI-73"]["rules"]["PW-4"]["failed"]) == planted["PW-4"]
+    nw = cp.compliance(estate["who"][NW], OP_NW)
+    assert {r["id"] for r in nw["requirements"] if r["status"] != "met"} == PLANTED_NOT_MET[OP_NW]
 
 
 def test_regulator_view_reports_not_disclosed_never_missing(estate):

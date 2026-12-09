@@ -84,13 +84,17 @@ The control plane takes the evidence across the organisational boundary. Compani
 | Evidence that neither side can rewrite | operator-signed, chained envelopes; control-plane countersigned ingest and checkpoints | `test_ingest_rejects_forgery_forks_and_cross_operator_submissions`, `test_evidence_store_is_append_only_and_tampering_is_detected` |
 | Selective disclosure | salted per-field commitments; withheld fields stay provable | `test_disclosure_reveals_only_allowed_fields_and_verifies`, `test_live_query_discloses_scope_only_with_verifiable_proofs` |
 | Decision pathway traceability | signed `refs`: decision → certificate, policy; ← human review, incident | `test_trace_shows_the_signed_pathway_and_withholds_out_of_scope_content` |
-| Regulatory mapping and compliance alignment | [`config/regulatory_map.toml`](config/regulatory_map.toml): EU AI Act, ISO/IEC 42001, NIST AI RMF, SR 11-7 | `test_compliance_finds_the_planted_gaps_in_both_views` |
+| Regulatory mapping and compliance alignment | [`config/regulatory_map.toml`](config/regulatory_map.toml): 47 frameworks, 106 requirements, 43 pathway rules and 10 industry profiles. Covers AI, healthcare, medical devices, finance, manufacturing, pharma, automotive, logistics and robotics, energy, and employment | `test_compliance_finds_exactly_the_planted_gaps_in_both_views`, `test_regulatory_map_covers_the_regulated_industries`, `test_rule_kinds_across_regimes` |
+| Operator-hosted mode: companies keep their data, the control plane holds only seals | evidence node on operator premises; single-use, key-bound disclosure tokens; node-signed fulfilment; regulator-signed findings | `test_control_plane_holds_no_content_of_a_hosted_operation`, `test_tokens_are_bound_single_use_and_bounded_by_the_signed_grant`, `test_node_cannot_substitute_content`, `test_operator_withholding_a_sampled_record_is_itself_a_finding` |
+| What a grant lets a regulator assess | `GET /v1/grants/{id}/coverage` | `test_grant_coverage_tells_both_parties_what_a_grant_lets_the_regulator_assess` |
 | Unannounced random audits | sample fixed by the regulator's nonce plus a deterministic signature over the frozen population; re-derivable | `test_random_audit_is_unannounced_reproducible_and_finds_planted_gaps` |
 | Real T=0 receipts connected | `OperatorConnector.sync_receipts` | `test_real_t0_receipts_flow_into_the_control_plane_with_their_pathway` |
 
 ```bash
 aiqf cp init --db artifacts/cp.db && rm artifacts/cp.db && aiqf cp demo --db artifacts/cp.db
 aiqf cp serve --db artifacts/cp.db     # console: http://127.0.0.1:8100/console
+aiqf node serve                        # the hosted operator's evidence node (content stays here)
+aiqf regulator audit                   # unannounced audit of the hosted operation, verified client-side
 ```
 
 Design, protocol, trust model and limitations: [docs/controlplane/architecture.md](docs/controlplane/architecture.md).

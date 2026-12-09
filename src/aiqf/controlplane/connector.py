@@ -64,8 +64,11 @@ def _now() -> str:
 
 
 class OperatorConnector:
-    def __init__(self, transport, api_key: str, org_id: str, signer, cp_public=None):
-        self.t, self.org_id, self.signer, self.cp_public = transport, org_id, signer, cp_public
+    def __init__(self, transport, api_key: str, org_id: str, signer, cp_public=None, node=None):
+        """``node``: the operator's EvidenceNode for operator-hosted operations. Content then stays on the node
+        and only the signed envelope (the seal) goes to the control plane."""
+        self.t, self.org_id, self.signer, self.cp_public, self.node = transport, org_id, signer, cp_public, node
+        self.hosted: set[str] = set()  # operations in operator custody
         self.h = {"X-API-Key": api_key}
         self._heads: dict[str, tuple[int, str]] = {}
 
@@ -82,7 +85,29 @@ class OperatorConnector:
         return self._heads[operation_id]
 
     def register_operation(self, operation_id: str, name: str, **kw) -> dict:
-        return self._call("POST", "/v1/operations", {"operation_id": operation_id, "name": name, **kw})
+        if kw.get("custody") == "operator" and self.node is None:
+            raise ConnectorError("operator custody needs an EvidenceNode on this connector")
+        op = self._call("POST", "/v1/operations", {"operation_id": operation_id, "name": name, **kw})
+        if op.get("custody") == "operator":
+            self.hosted.add(operation_id)
+        return op
+
+    def use_operation(self, operation_id: str) -> dict:
+        """Resume work on an operation registered earlier (learns its head and custody)."""
+        op = self._call("GET", f"/v1/registry/operations/{operation_id}")
+        self._heads[operation_id] = (op["records"], op["head"])
+        if op.get("custody") == "operator":
+            if self.node is None:
+                raise ConnectorError(f"{operation_id} is operator-hosted: attach the EvidenceNode")
+            self.hosted.add(operation_id)
+        return op
+
+    @staticmethod
+    def preview_coverage(scope: dict, frameworks: list[str]) -> dict:
+        """Before signing a grant: which requirements could the regulator assess under this scope?"""
+        from aiqf.controlplane import assessment, mapping
+
+        return assessment.coverage(mapping.load(), scope, frameworks)
 
     def submit(self, operation_id: str, record_type: str, fields: dict, *, refs: list[str] | None = None,
                occurred_at: str | None = None, record_id: str | None = None) -> dict:
@@ -95,14 +120,25 @@ class OperatorConnector:
                                    commitment=commitment)
         h = proofs.envelope_hash(env)
         s = self.signer.current()
-        ingest = self._call("POST", f"/v1/operations/{operation_id}/records", {
-            "envelope": env, "operator_signature": s.sign(bytes.fromhex(h)), "operator_key_id": s.key_id,
-            "fields": fields, "salts": salts})
+        sig = s.sign(bytes.fromhex(h))
+        hosted = self.node is not None and operation_id in self.hosted
+        if hosted:
+            self.node.store(env, sig, s.key_id, fields, salts)  # content first, on the operator's own premises
+        try:
+            ingest = self._call("POST", f"/v1/operations/{operation_id}/records", {
+                "envelope": env, "operator_signature": sig, "operator_key_id": s.key_id,
+                **({} if hosted else {"fields": fields, "salts": salts})})
+        except ConnectorError:
+            if hosted:
+                self.node.discard(env["record_id"])
+            raise
         st = ingest["statement"]
         if st["envelope_hash"] != h or st["record_id"] != env["record_id"]:
             raise ConnectorError("control plane acknowledged a different record than the one submitted")
         if self.cp_public is not None and not proofs.verify_signed(ingest, self.cp_public):
             raise ConnectorError("control plane ingest receipt signature is invalid")
+        if hosted:
+            self.node.mark_sealed(env["record_id"])
         self._heads[operation_id] = (seq + 1, h)
         return ingest
 
@@ -115,8 +151,16 @@ class OperatorConnector:
                  "purpose": purpose, "legal_basis": legal_basis, "scope": scope, "data_from": data_from,
                  "data_to": data_to, "valid_from": valid_from, "valid_until": valid_until, "random_audit": random_audit}
         s = self.signer.current()
-        return self._call("POST", "/v1/grants", {"terms": terms, "operator_signature": s.sign(
+        g = self._call("POST", "/v1/grants", {"terms": terms, "operator_signature": s.sign(
             bytes.fromhex(sha256(canonical(terms)))), "operator_key_id": s.key_id})
+        if self.node is not None:
+            self.node.add_grant(terms)  # the node enforces the grant independently of the control plane
+        return g
+
+    def revoke_grant(self, grant_id: str, reason: str) -> dict:
+        if self.node is not None:
+            self.node.revoke_grant(grant_id)
+        return self._call("POST", f"/v1/grants/{grant_id}/revoke", {"reason": reason})
 
     # ------------------------------------------------------------------ bridge from the T=0 receipt store
     def sync_receipts(self, store, operation_id: str, state: dict | None = None) -> dict:

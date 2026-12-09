@@ -18,6 +18,12 @@ This replaces audits that have to be prepared and attended in person with contin
 | A paper trail of screenshots and exports | Each record is **operator-signed and chained**; each disclosure is verifiable against the operator's public key |
 | All-or-nothing data sharing (or none) | **Field-level selective disclosure**: personal data is withheld, but its existence and integrity stay provable |
 | The operator does not know what was looked at | Every access, released or refused, is written to a **signed transparency log** that the operator reads |
+| Sensitive data copied to the auditor's or a platform's systems | **Operator-hosted mode**: the content never leaves the operator; the control plane holds only the seals |
+
+Two custody modes are offered per operation:
+
+- **control-plane custody** (`custody = "control_plane"`): the control plane's vault holds the salted fields and answers disclosures directly;
+- **operator custody** (`custody = "operator"`): the operator keeps all content on its own **evidence node** and submits only the signed envelope (the *seal*). The control plane authorises each disclosure with a short-lived token, and the operator's node answers it. See [Operator-hosted mode](#operator-hosted-mode).
 
 ![Regulator compliance view](../img/controlplane/01-regulator-compliance.png)
 
@@ -100,13 +106,24 @@ Records in scope come with proofs. Records outside it appear as **signed envelop
 
 ![Query and trace](../img/controlplane/03-query-and-trace.png)
 
-**Regulatory mapping and compliance alignment** (`GET /v1/operations/{id}/compliance`) has three layers, all validated at load time:
+**Regulatory mapping and compliance alignment** (`GET /v1/operations/{id}/compliance`, catalogue at `GET /v1/mapping`) is defined in [`config/regulatory_map.toml`](../../config/regulatory_map.toml). It has five layers, all validated at load time (an unknown record type, field, rule, framework or industry is an error):
 
-1. record types;
-2. **pathway rules**: structural rules over the signed decision pathway, PW-1 to PW-4 (decision cites its certified model; decision cites its locked policy; human review is recorded when required; serious incidents are reported within 15 days);
-3. **requirements** in four frameworks: EU AI Act Art. 9, 12, 14, 15, 26 and 73; ISO/IEC 42001; NIST AI RMF; SR 11-7. Each maps to evidence types, rules and integrity checks.
+1. **25 record types**: decisions, human oversight, model certificates, policies, incidents, and the quality-system records regulated industries keep, such as validation reports, CAPA, change control, calibration, supplier evaluation, batch records, electronic signatures, impact assessments, bias audits, transparency and adverse-action notices, access reviews, security events, resilience tests, third-party registers, data lineage and software updates.
+2. **43 pathway rules** over the signed records and their links. Six kinds: a record cites (or is cited by) a record of a given type; a deadline in days or hours between two fields; a field must equal a value; a field must be present. Each applies to a record type, optionally narrowed by field conditions (for example `incident_report` where `regime = "eu_ai_act_art73"` and `severity = "serious"`). Examples are PW-1 to PW-4, the incident-reporting clocks (EU AI Act Art. 73: 15 days, 10 days for a death, 2 days for a widespread infringement or critical-infrastructure incident; GDPR 72 h; NYDFS 72 h; DORA 24 h; NERC CIP 1 h; HIPAA 60 days; EU MDR 15 days, 10 for a death, 2 for a public-health threat; FDA 803 30 days; NHTSA SGO; Colorado AI Act 90 days), CAPA closure and effectiveness, change approval before deployment, calibration currency, supplier approval, batch QA release, two-part e-signatures, and bias-audit recency.
+3. **47 frameworks**, each with jurisdiction, kind (regulation, standard, guidance, supervisory, draft), status and a note:
+   - *AI*: EU AI Act, ISO/IEC 42001, ISO/IEC 23894, NIST AI RMF, Colorado AI Act, NYC Local Law 144;
+   - *data protection*: GDPR;
+   - *healthcare and medical devices*: HIPAA Security and Breach Notification Rules, ONC HTI-1, FDA 21 CFR Part 11, FDA QMSR (Part 820), FDA 803, FDA PCCP guidance, EU MDR, ISO 13485, ISO 14971, IEC 62304;
+   - *finance*: SR 11-7, SOX 404, PCI DSS v4.0.1, BCBS 239, DORA, ECOA/Reg B, NYDFS Part 500, GLBA Safeguards, SEC 17a-4/FINRA, MiFID II algorithmic trading;
+   - *manufacturing and pharma*: ISO 9001, IATF 16949, AS9100D, 21 CFR 211, EU GMP Annex 11, draft Annex 22 (AI), ICH Q10, ISA/IEC 62443, EU Machinery Regulation, ISO 3691-4, ISO 10218;
+   - *automotive and mobility*: UNECE R155 and R156, EU ADS Regulation, NHTSA Standing General Order, ISO 26262, ISO 21448, UL 4600;
+   - *energy*: NERC CIP.
+4. **106 requirements**, each mapping a provision to evidence types, rules, integrity checks and, where relevant, a freshness limit (`max_age_days`, e.g. an annual bias audit or access review).
+5. **10 industry profiles**: AI systems, healthcare, medical devices, finance, manufacturing, pharma and life sciences, automotive and mobility, logistics and robotics, energy and utilities, and employment. An operation registered with `industries = [...]` and no explicit framework list is assessed against its industries' frameworks.
 
-Each requirement gets one status: `met`, `partial`, `not_met`, or, in a regulator's view, `not_disclosed`. Evidence outside the grant is never reported as missing.
+Each requirement gets one status: `met`, `partial`, `not_met`, in a regulator's view `not_disclosed`, and for operator-hosted operations at the control plane `pending_disclosure`. Evidence outside the grant is never reported as missing.
+
+**Grant coverage** (`GET /v1/grants/{id}/coverage`, and `OperatorConnector.preview_coverage` before signing) tells both parties what a grant lets the regulator assess: each requirement is `covered`, `partial` or `not_covered`, with the missing record types and fields. An operator can then see, before signing, that a grant omitting `incident_report.regime` would leave the incident-clock requirements unassessable.
 
 Each rule result also carries a **basis**:
 
@@ -126,6 +143,51 @@ Anyone holding the report and the control plane's public key can re-derive the s
 
 ![Random audit](../img/controlplane/02-random-audit.png)
 
+## Operator-hosted mode
+
+With `custody = "operator"`, the operator's content never reaches the control plane. The roles split as follows:
+
+| Holds | Control plane | Operator evidence node (`src/aiqf/controlplane/node.py`) | Regulator client (`src/aiqf/controlplane/regulator.py`) |
+|---|---|---|---|
+| Content (fields, salts) | **nothing** | everything | only what it was shown |
+| Seals (signed envelopes, commitments, chain) | yes, countersigned | yes | the seals it was sent |
+| Grants | signed terms | its own copy of the signed terms, and its own revocation list | — |
+
+**Submission.** `OperatorConnector(..., node=EvidenceNode(...))` stores the record on the node first, then submits only the envelope. If the control plane refuses it, the node discards it. The control plane rejects any hosted submission that carries fields or salts, and a test scans the control plane's database files to show that no content is in them.
+
+**Disclosure.** A regulator's query, trace or audit at the control plane returns:
+
+- the matching **seals**: envelope, envelope hash, operator signature and ingest countersignature, plus the record types each record cites and is cited by;
+- a **disclosure token** (`aiqf-cp-disclosure-token/1`) signed by the control plane. It names the token id, the regulator and its registered key ids, the grant and the hash of its signed terms, the exact record ids, the fields per type, the query's `where` filter, the evidence endpoint and an expiry 10 minutes ahead.
+
+The regulator client signs the token's hash with its own registered key and presents both to the operator's node (`POST /v1/disclose`). The node checks the token independently:
+
+- control-plane signature and expiry;
+- the regulator's signature against one of the key ids the token names, so a token is useless to anyone who intercepts it;
+- the grant terms hash against its own signed copy, and its own revocation list;
+- scope no wider than the signed grant, and the window;
+- single use: a replay is refused.
+
+It then releases selective-disclosure proofs and signs a **fulfilment receipt** (`aiqf-node-fulfilment/1`) naming what it released and what it did not. With a `where` filter, records that match get their full granted scope. Records that do not match disclose only the filter fields, which proves the non-match without releasing anything else.
+
+The regulator client verifies every proof against the operator's registered key, against the seal the control plane countersigned, and against the token. A node that substitutes content is caught, because the commitment no longer matches the sealed envelope.
+
+**Hosted audits.** The control plane draws the sample exactly as before and signs an audit plan with the seals and a token; its outcome is `awaiting_disclosure`. The regulator client redeems the token, evaluates the rules on verified content with the same assessment engine, signs its findings (`aiqf-regulator-audit-findings/1`), and files them with the operator's fulfilment receipt (`POST /v1/audits/{id}/findings`). The control plane checks:
+
+- the regulator's signature;
+- the fulfilment against the operator's key and the token;
+- that each evaluated record matches its seal.
+
+It adds a finding for every sampled record the operator withheld, so non-disclosure is itself evidenced by the operator's own signature. It then countersigns the closure (`aiqf-cp-audit-closure/1`).
+
+**Compliance.** At the control plane, structural checks (links, counts, chain integrity, freshness) are complete. Content checks are `pending_disclosure`. `RegulatorClient.compliance` completes them on verified disclosures, and `EvidenceNode.self_assessment` lets the operator run the same assessment on its own premises before any regulator does. In the demo, the hosted health system's two planted gaps are invisible to the control plane and are found by both of the other parties.
+
+The browser console holds no signing key. For hosted operations, it shows seals, tokens, coverage and pending results, and points to `aiqf regulator ...`.
+
+![Hosted operation: compliance and grant coverage](../img/controlplane/05-hosted-compliance-and-coverage.png)
+
+![Hosted audit awaiting disclosure from the operator's node](../img/controlplane/06-hosted-audit.png)
+
 ## Access transparency log
 
 Every regulator action and grant change is written as a hash-chained entry signed by the control plane, whether it was released or refused. Each entry records who acted, under which grant, and which records and fields were disclosed. Each party reads the entries that concern it. A regulator keeps the `access_receipt` returned with each answer. `GET /v1/access-log/verify?expect=<entry_hash>` shows that the entry is still in the log, which also catches truncation of the newest entries; a chain alone cannot detect that.
@@ -135,6 +197,8 @@ Every regulator action and grant change is written as a hash-chained entry signe
 ## Connecting an operation
 
 `OperatorConnector` (`src/aiqf/controlplane/connector.py`) runs on the operator's side and holds the operator's signing key. It salts, commits, chains, signs and submits each record. It checks each countersigned ingest receipt before it moves its head forward.
+
+An operator-hosted operation is registered with `custody="operator"` and an `evidence_endpoint` (HTTPS, or loopback for development), and the connector is constructed with its `EvidenceNode`. Grants signed through the connector are also installed on the node.
 
 `sync_receipts` bridges the platform's real T=0 decision receipts, and the test suite drives it from the governed API:
 
@@ -149,18 +213,37 @@ Every regulator action and grant change is written as a hash-chained entry signe
 aiqf cp init --db artifacts/cp.db         # control-plane signing key + first admin credential (shown once)
 rm artifacts/cp.db && aiqf cp demo --db artifacts/cp.db [--receipts-db artifacts/receipts.db]
 aiqf cp serve --db artifacts/cp.db        # http://127.0.0.1:8100/console  ·  /docs for the OpenAPI
+aiqf node serve --db artifacts/riverside-health.node.db   # the hosted operator's evidence node, :8200
+aiqf regulator audit                      # health regulator: unannounced audit of the hosted operation
+aiqf regulator query --where human_review_required=true
+aiqf regulator compliance                 # client-side assessment on verified disclosures
+aiqf node verify                          # operator: re-check its own chain locally
 python scripts/verify_disclosure.py response.json --participants participants.json --control-plane-key cp.pem
 ```
 
-The demo seeds two fictional operators, a bank (autonomous fraud interdiction) and a logistics company (an autonomous guided-vehicle fleet), and two fictional regulators, plus signed grants and 90 days of evidence. As in the rest of the platform, the data carries **planted defects**: two decisions routed to review have no recorded human decision, and one serious incident was reported after 21 days. Tests assert that compliance and a full-population audit find exactly those defects, and that the clean operator is `met` on every requirement.
+The demo seeds three fictional operators and three fictional regulators, plus signed grants and 90 days of evidence:
+
+- a bank (autonomous fraud interdiction; control-plane custody);
+- a logistics company (an autonomous guided-vehicle fleet with ISO 9001 quality records; control-plane custody);
+- a health system (sepsis early-warning alerts; **operator custody**, with its content only in its evidence node).
+
+As in the rest of the platform, the data carries **planted defects**:
+
+- *bank*: two decisions routed to review with no recorded human decision, and a serious incident reported after 21 days;
+- *logistics company*: a CAPA closed without an effectiveness check;
+- *health system*: a missing clinician review, and a breach notified after the HIPAA 60-day limit.
+
+Tests assert that compliance (operator, regulator and regulator-client views) and audits find exactly those defects. They also assert that the hosted defects are found by the regulator client and by the operator's self-assessment, never by the control plane, which holds no content.
 
 `scripts/verify_disclosure.py` imports nothing from `aiqf`. It re-checks query, trace and audit responses against independently obtained public keys, and exits 1 on any tampering (tested).
 
 ## Limitations (not established)
 
-- **Confidentiality relies on the control plane.** It holds full records so that it can answer live. Integrity does not rely on it, but confidentiality does. Next steps: encryption at rest under operator-held keys, or an operator-hosted vault mode in which the control plane keeps only commitments and the connector answers disclosures.
-- **"Attested" rule results** on withheld fields are the control plane's word. Zero-knowledge predicate proofs would remove this.
+- **Confidentiality, control-plane custody:** the control plane holds full records so that it can answer live. Integrity does not rely on it, but confidentiality does. **Operator custody removes this:** the control plane holds seals only. What it still learns is metadata: record types, times, links, counts, and who queried what.
+- **Operator custody availability:** live access depends on the operator's node being reachable. An unreachable node, or a withheld record, is recorded as non-disclosure and becomes an audit finding, but the content cannot be forced out.
+- **"Attested" rule results** on withheld fields are the control plane's word, in control-plane custody. In operator custody, content rules are evaluated only by parties that saw the content. Zero-knowledge predicate proofs would remove the remaining need to disclose fields in order to prove a property.
+- **The regulatory catalogue is broad, not exhaustive.** It covers 47 frameworks across 10 industries, but each regime has provisions it does not model. Several entries are drafts or phased in (for example EU GMP Annex 22 and the dates of the EU AI Act's high-risk obligations), and some deadlines must be confirmed against the current text and its national implementations (for example the NHTSA Standing General Order's reporting periods, which have been amended). Framework entries carry these notes.
 - **Completeness:** the control plane proves that nothing submitted was changed, not that everything was submitted. Mitigations: decision receipts that the T=0 gate makes before acting, gap detection between receipt sequences, and reconciliation against operational volumes.
 - **Signed times are asserted by the signer.** There is no external timestamp authority or public transparency-log anchoring yet.
 - **Infrastructure is demo-grade:** a single SQLite node, API keys instead of mutual TLS/OIDC, no HSM/KMS, and no participant onboarding or verification workflow.
-- **The regulatory mapping** consists of illustrative engineering interpretations, not legal advice. Whether a grant satisfies a statutory access right is a legal question the platform records but does not decide.
+- **The regulatory mapping** consists of illustrative engineering interpretations, not legal advice. It is reviewable configuration, meant to be maintained by compliance and legal staff. Whether a grant satisfies a statutory access right is a legal question the platform records but does not decide.

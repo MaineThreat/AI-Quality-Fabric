@@ -2,8 +2,9 @@
 
     Registry          GET  /v1/registry/operations[/{id}] · GET /v1/registry/participants · GET /v1/mapping
     Operators         POST /v1/operations · POST /v1/operations/{id}/records · GET /v1/operations/{id}/checkpoint
-                      POST /v1/grants · POST /v1/grants/{id}/revoke
+                      POST /v1/grants · POST /v1/grants/{id}/revoke · GET /v1/grants/{id}/coverage
     Regulators        POST /v1/disclosure/query · GET /v1/records/{id}/trace · POST /v1/audits
+                      POST /v1/audits/{id}/findings (operator-hosted audits: signed findings + operator fulfilment)
     Both              GET  /v1/grants · GET /v1/operations/{id}/compliance · GET /v1/audits[/{id}] · GET /v1/access-log
     Administration    POST /v1/participants · POST /v1/participants/{org}/credentials
     Verification      GET  /v1/control-plane/public-key · GET /v1/access-log/verify · GET /v1/operations/{id}/verify
@@ -49,14 +50,22 @@ class OperationIn(BaseModel):
     jurisdictions: list[str] = Field(default_factory=list, max_length=50)
     frameworks: list[str] = Field(default_factory=list, max_length=20)
     description: str = Field("", max_length=2000)
+    industries: list[str] = Field(default_factory=list, max_length=20)
+    custody: str = "control_plane"
+    evidence_endpoint: str | None = Field(None, max_length=500)
 
 
 class SubmissionIn(BaseModel):
     envelope: dict
     operator_signature: str = Field(..., max_length=200)
     operator_key_id: str = Field(..., max_length=64)
-    fields: dict
-    salts: dict
+    fields: dict = Field(default_factory=dict)  # empty for operator-hosted operations: seal only
+    salts: dict = Field(default_factory=dict)
+
+
+class FilingIn(BaseModel):
+    findings: dict
+    fulfilment: dict
 
 
 class GrantIn(BaseModel):
@@ -157,7 +166,9 @@ def create_controlplane_app(db_path: str | None = None, signer=None) -> FastAPI:
     def add_operation(body: OperationIn, p: Principal = Depends(principal)):
         return cp.register_operation(p, body.operation_id, body.name, sector=body.sector,
                                      autonomy_level=body.autonomy_level, jurisdictions=body.jurisdictions,
-                                     frameworks=body.frameworks, description=body.description)
+                                     frameworks=body.frameworks, description=body.description,
+                                     industries=body.industries, custody=body.custody,
+                                     evidence_endpoint=body.evidence_endpoint)
 
     @app.post("/v1/operations/{operation_id}/records", tags=["operators"])
     def submit(operation_id: str, body: SubmissionIn, p: Principal = Depends(principal)):
@@ -186,6 +197,11 @@ def create_controlplane_app(db_path: str | None = None, signer=None) -> FastAPI:
     def grants(p: Principal = Depends(principal)):
         return cp.grants(p)
 
+    @app.get("/v1/grants/{grant_id}/coverage", tags=["grants"])
+    def grant_coverage(grant_id: str, framework: list[str] = Query(default=[], max_length=60),
+                       p: Principal = Depends(principal)):
+        return cp.grant_coverage(p, grant_id, framework or None)
+
     # ---------------------------------------------------------------- regulators
     @app.post("/v1/disclosure/query", tags=["regulators"])
     def query(body: QueryIn, p: Principal = Depends(principal)):
@@ -206,6 +222,10 @@ def create_controlplane_app(db_path: str | None = None, signer=None) -> FastAPI:
     @app.post("/v1/audits", tags=["audits"])
     def audit(body: AuditIn, p: Principal = Depends(principal)):
         return cp.audit(p, body.grant_id, nonce=body.nonce, sample_size=body.sample_size, record_type=body.record_type)
+
+    @app.post("/v1/audits/{audit_id}/findings", tags=["audits"])
+    def file_audit(audit_id: str, body: FilingIn, p: Principal = Depends(principal)):
+        return cp.file_audit(p, audit_id, body.findings, body.fulfilment)
 
     @app.get("/v1/audits", tags=["audits"])
     def audits(p: Principal = Depends(principal)):
