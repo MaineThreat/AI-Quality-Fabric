@@ -14,7 +14,7 @@ h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 16px; margin: 0 0 8px; 
 .sub { color: var(--ink-2); margin: 0 0 16px; max-width: 80ch; }
 .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
 input, button, select { font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
-button { cursor:pointer; } button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+button { cursor:pointer; } button:disabled { opacity:.45; cursor:not-allowed; } button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
 nav { display:flex; gap:4px; border-bottom:1px solid var(--line); margin: 8px 0 16px; flex-wrap: wrap; }
 nav button { border:none; border-bottom:2px solid transparent; border-radius:0; background:none; padding:8px 12px; color:var(--ink-2); }
 nav button.on { color:var(--ink); border-bottom-color:var(--accent); font-weight:600; }
@@ -94,7 +94,7 @@ tr.pick { cursor: pointer; } tr.pick:hover { background: color-mix(in srgb, var(
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const STATUS = { met: "ok", pass: "ok", no_findings: "ok", released: "ok", not_met: "no", fail: "no", findings: "no", refused: "no", partial: "warn", indeterminate: "warn", not_disclosed: "neutral", not_in_grant: "neutral", not_applicable: "neutral", attested: "warn", verified: "ok", pending_disclosure: "warn", awaiting_disclosure: "warn", covered: "ok", not_covered: "no", sealed: "neutral", operator: "warn", control_plane: "neutral", active: "ok", suspended: "warn", revoked: "no", expired: "no", superseded: "neutral", compliant: "ok", audit_ready: "info", passed: "ok", failed: "no" };
+const STATUS = { met: "ok", pass: "ok", no_findings: "ok", released: "ok", not_met: "no", fail: "no", findings: "no", refused: "no", partial: "warn", indeterminate: "warn", not_disclosed: "neutral", not_in_grant: "neutral", not_applicable: "neutral", attested: "warn", verified: "ok", pending_disclosure: "warn", awaiting_disclosure: "warn", covered: "ok", not_covered: "no", sealed: "neutral", operator: "warn", control_plane: "neutral", active: "ok", suspended: "warn", revoked: "no", expired: "no", superseded: "neutral", compliant: "ok", audit_ready: "info", passed: "ok", failed: "no", open: "no" };
 const badge = (s) => `<span class="badge ${STATUS[s] || "neutral"}">${esc(String(s).replaceAll("_", " "))}</span>`;
 let me = null, grants = [], mapping = null;
 async function api(path, body) {
@@ -209,15 +209,17 @@ const LEVEL = { compliant: "Verified Compliant", audit_ready: "Live-Audit Ready"
 const loadCert = guard(async () => {
   const reg = me.kind === "regulator";
   const op = reg ? grant()?.operation_id : $("op").value;
-  const [register, ev] = await Promise.all([api("/v1/certificates"), op && me.kind !== "control_plane" ? api(`/v1/operations/${encodeURIComponent(op)}/certification`) : null]);
+  const [register, ev, vio] = await Promise.all([api("/v1/certificates"), op && me.kind !== "control_plane" ? api(`/v1/operations/${encodeURIComponent(op)}/certification`) : null, api("/v1/violations")]);
   $("t-cert").innerHTML = `<div class="card"><h2>Certification register</h2>
-    <p class="muted">Operators on this register have signed a standing commitment to live query, selective disclosure, decision-pathway trace and unannounced audits. Per framework: <b>Live-Audit Ready</b>, regulators named can verify it live and without notice; <b>Verified Compliant</b>, every requirement is also met on the evidence, verified by a party that saw the content. Each status below was re-evaluated and signed just now.</p>
-    <table><thead><tr><th>Operator / operation</th><th>Status</th><th>Frameworks</th><th>Custody</th><th>Issued</th><th>Badge</th></tr></thead><tbody>
-    ${register.map((c) => `<tr><td><b>${esc(c.operator_name)}</b><br>${esc(c.operation_name)}<br><span class="mono muted">${esc(c.certificate_id)}</span></td>
+    <p class="muted">Operators on this register have signed the certification agreement: live query, selective disclosure, decision-pathway trace and unannounced audits; an evidence node reachable at all times (challenged by the control plane on a schedule); and non-disclosure of authorised evidence is a breach that revokes the certificate. Only an <b>active</b> certificate is in good standing. Per framework: <b>Live-Audit Ready</b>, regulators named can verify it live and without notice; <b>Verified Compliant</b>, every requirement is also met on the evidence, verified by a party that saw the content. Each status below was re-evaluated and signed just now.</p>
+    <table><thead><tr><th style="min-width:180px">Operator / operation</th><th>Status</th><th style="min-width:260px">Frameworks</th><th>Custody</th><th>Issued</th></tr></thead><tbody>
+    ${register.map((c) => `<tr><td><b>${esc(c.operator_name)}</b><br>${esc(c.operation_name)}<br><span class="mono muted">${esc(c.certificate_id)}</span>
+      <br><a href="/v1/public/certificates/${encodeURIComponent(c.certificate_id)}" target="_blank" rel="noopener"><img alt="certificate status badge" style="max-width:100%;margin-top:6px" src="/v1/public/certificates/${encodeURIComponent(c.certificate_id)}/badge.svg"></a></td>
       <td>${badge(c.status)}${c.reasons.length ? `<br><span class="muted">${c.reasons.map(esc).join("<br>")}</span>` : ""}</td>
       <td>${c.frameworks.map((f) => `${badge(f.level)} ${esc(f.title)}`).join("<br>")}</td><td>${badge(c.custody)}</td>
-      <td style="white-space:nowrap">${esc(c.issued_at.slice(0, 10))}<br><span class="muted">until ${esc(c.valid_until.slice(0, 10))}</span></td>
-      <td><a href="/v1/public/certificates/${encodeURIComponent(c.certificate_id)}" target="_blank" rel="noopener"><img alt="certificate badge" src="/v1/public/certificates/${encodeURIComponent(c.certificate_id)}/badge.svg"></a></td></tr>`).join("") || `<tr><td colspan="6" class="muted">No certificates yet.</td></tr>`}</tbody></table></div>
+      <td style="white-space:nowrap">${esc(c.issued_at.slice(0, 10))}<br><span class="muted">until ${esc(c.valid_until.slice(0, 10))}</span></td></tr>`).join("") || `<tr><td colspan="5" class="muted">No certificates yet.</td></tr>`}</tbody></table></div>
+    <div class="card"><h2>Violations of the certification agreement</h2>${vio.length ? `<table><thead><tr><th>When (UTC)</th><th>Operation</th><th>Kind</th><th>Detail</th><th>Resolution</th></tr></thead><tbody>
+      ${vio.map((v) => `<tr><td>${esc(v.at.slice(0, 19))}</td><td>${esc(v.operation_id)}<br><span class="mono muted">${esc(v.violation_id)}</span></td><td>${badge(v.kind === "custody" ? "fail" : "refused")} ${esc(v.kind)}</td><td class="muted">${esc(v.detail)}</td><td>${v.resolved_at ? `${esc(v.resolved_at.slice(0, 10))} by ${esc(v.resolved_by)}<br><span class="muted">${esc(v.resolution)}</span>` : badge("open")}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">None recorded.</p>`}</div>
     ${ev ? `<div class="card"><h2>${esc(op)} — certification evaluation ${badge(ev.certifiable ? "passed" : "failed")}</h2>
       <table><thead><tr><th>Criterion</th><th>Result</th><th>Detail</th></tr></thead><tbody>${ev.criteria.map((c) => `<tr><td>${esc(c.title)}</td><td>${badge(c.passed ? "passed" : "failed")}</td><td class="muted">${esc(c.detail)}</td></tr>`).join("")}</tbody></table>
       <table style="margin-top:12px"><thead><tr><th>Framework</th><th>Level now</th><th>Auditable live by</th><th>Basis / why not higher</th></tr></thead><tbody>

@@ -92,13 +92,23 @@ CREATE TABLE IF NOT EXISTS compliance_attestations (
 CREATE TABLE IF NOT EXISTS certificates (
   certificate_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, operator_org TEXT NOT NULL, issued_at TEXT NOT NULL,
   certificate TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS node_probes (
+  probe_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, at TEXT NOT NULL, outcome TEXT NOT NULL,
+  latency_ms INTEGER, detail TEXT NOT NULL, proof TEXT);
+CREATE INDEX IF NOT EXISTS probes_by_op ON node_probes (operation_id, at);
+CREATE TABLE IF NOT EXISTS certification_violations (
+  violation_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, operator_org TEXT NOT NULL, at TEXT NOT NULL,
+  kind TEXT NOT NULL, detail TEXT NOT NULL, evidence TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS violation_resolutions (
+  violation_id TEXT PRIMARY KEY, resolved_at TEXT NOT NULL, resolved_by TEXT NOT NULL, reason TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS certificate_events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, certificate_id TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL,
   reasons TEXT NOT NULL, by TEXT NOT NULL);
 """
 APPEND_ONLY = ("records", "record_refs", "vault", "grants", "grant_revocations", "access_log", "audits",
                "audit_filings", "access_commitments", "commitment_withdrawals", "compliance_attestations",
-               "certificates", "certificate_events")
+               "certificates", "certificate_events", "node_probes", "certification_violations",
+               "violation_resolutions")
 CUSTODY = ("control_plane", "operator")
 TOKEN_TTL = timedelta(minutes=10)
 
@@ -141,8 +151,11 @@ def load_pem(pem: str) -> Ed25519PublicKey:
 
 
 class ControlPlane:
-    def __init__(self, db_path: str, signer, regmap: mapping_mod.Mapping | None = None):
+    def __init__(self, db_path: str, signer, regmap: mapping_mod.Mapping | None = None, node_transport=None):
+        """``node_transport(endpoint)``: how the control plane reaches operators' evidence nodes for availability and
+        custody challenges (HTTP by default)."""
         self.signer = signer
+        self.node_transport = node_transport
         self.map = regmap or mapping_mod.load()
         self._lock = threading.RLock()
         self.db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None, timeout=30)
@@ -939,6 +952,11 @@ class ControlPlane:
         self._log(p, "audit.filed", "released", operator_org=st["operator_org"], detail={
             "audit_id": audit_id, "findings": len(all_findings), "withheld_by_operator": withheld,
             "closure_hash": closure["statement_hash"]})
+        if withheld:
+            self._certification_violation(st["operation_id"], st["operator_org"], "nondisclosure",
+                                          f"withheld from audit {audit_id}: {', '.join(withheld)}",
+                                          {"audit_report_hash": rep["statement_hash"], "fulfilment": fulfilment,
+                                           "closure": closure})
         self._certification_changed(st["operation_id"])
         return filing
 
@@ -973,6 +991,12 @@ class ControlPlane:
         if expect != rep["sample"]:
             problems.append("sample is not the one the seed determines")
         return not problems, problems
+
+    def _certification_violation(self, operation_id: str, operator_org: str, kind: str, detail: str,
+                                 evidence: dict) -> None:
+        from aiqf.controlplane import certification
+
+        certification.record_violation(self, operation_id, operator_org, kind, detail, evidence)
 
     def _certification_changed(self, operation_id: str) -> None:
         """Re-evaluate the operation's current certificates after an event certification depends on."""

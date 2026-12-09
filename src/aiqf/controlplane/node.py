@@ -32,6 +32,10 @@ from aiqf.controlplane.service import load_pem
 
 TOKEN_FORMAT = "aiqf-cp-disclosure-token/1"
 FULFILMENT_FORMAT = "aiqf-node-fulfilment/1"
+REFUSAL_FORMAT = "aiqf-node-refusal/1"
+CHALLENGE_FORMAT = "aiqf-cp-custody-challenge/1"
+CUSTODY_PROOF_FORMAT = "aiqf-node-custody-proof/1"
+CHALLENGE_TTL_SECONDS = 120
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS node_records (
@@ -48,9 +52,9 @@ CREATE TABLE IF NOT EXISTS disclosures (seq INTEGER PRIMARY KEY AUTOINCREMENT, a
 
 
 class NodeError(Exception):
-    def __init__(self, status: int, detail: str):
+    def __init__(self, status: int, detail: str, refusal: dict | None = None):
         super().__init__(detail)
-        self.status, self.detail = status, detail
+        self.status, self.detail, self.refusal = status, detail, refusal
 
 
 def _now() -> datetime:
@@ -168,6 +172,22 @@ class EvidenceNode:
         if not any(verify(load_pem(pem), bytes.fromhex(wrapper["statement_hash"]), regulator_signature)
                    for pem in tok["regulator_keys"]):
             raise NodeError(401, "token not presented by the regulator it was issued to")
+        try:
+            return self._release(wrapper, tok)
+        except NodeError as e:
+            if e.status == 409:  # a replayed token is the presenter's error, not a refusal by the operator
+                raise
+            # The token is genuine and presented by its regulator: any refusal from here on is the operator declining
+            # access the control plane authorised. It is signed, so it can be shown to the control plane - under a
+            # certification agreement it is a non-disclosure.
+            e.refusal = proofs.signed({"format": REFUSAL_FORMAT, "token_id": tok["token_id"],
+                                       "token_hash": wrapper["statement_hash"], "operator_org": self.org_id,
+                                       "regulator_org": tok["regulator_org"], "grant_id": tok["grant_id"],
+                                       "reason": e.detail, "at": _now().isoformat(timespec="milliseconds")},
+                                      self.signer)
+            raise
+
+    def _release(self, wrapper: dict, tok: dict) -> dict:
         g = self._q("SELECT * FROM node_grants WHERE grant_id=?", tok["grant_id"])
         if not g:
             raise NodeError(403, "this node holds no grant with that id")
@@ -225,6 +245,33 @@ class EvidenceNode:
                   {"records": len(out), "missing": missing, "fulfilment_hash": fulfilment["statement_hash"]})
         return {"token_id": tok["token_id"], "records": out, "missing": missing, "fulfilment": fulfilment}
 
+    def custody_proof(self, challenge: dict) -> dict:
+        """Answer the control plane's availability and custody challenge: prove, under the operator's key, that this
+        node is up and still holds the challenged sealed records and the operation's full chain. No content leaves."""
+        st = challenge.get("statement") or {}
+        if st.get("format") != CHALLENGE_FORMAT or not proofs.verify_signed(challenge, self.cp_public):
+            raise NodeError(401, "challenge is not signed by the trusted control plane")
+        if st["operator_org"] != self.org_id:
+            raise NodeError(403, "challenge is for another operator")
+        age = (_now() - _t(st["issued_at"])).total_seconds()
+        if not -30 <= age <= CHALLENGE_TTL_SECONDS:
+            raise NodeError(401, "challenge expired")
+        held, missing = [], []
+        for rid in st["record_ids"]:
+            rows = self._q("SELECT envelope_hash FROM node_records WHERE record_id=? AND operation_id=? AND sealed=1",
+                           rid, st["operation_id"])
+            if rows:
+                held.append({"record_id": rid, "envelope_hash": rows[0]["envelope_hash"]})
+            else:
+                missing.append(rid)
+        chain = self.verify_local(st["operation_id"])
+        return proofs.signed({"format": CUSTODY_PROOF_FORMAT, "challenge_id": st["challenge_id"],
+                              "challenge_hash": challenge["statement_hash"], "operator_org": self.org_id,
+                              "operation_id": st["operation_id"], "held": held, "missing": missing,
+                              "chain": {"valid": chain["valid"], "records": chain["records"],
+                                        "head": chain.get("head")},
+                              "at": _now().isoformat(timespec="milliseconds")}, self.signer)
+
     def disclosure_log(self) -> list[dict]:
         return [dict(r) | {"detail": json.loads(r["detail"])}
                 for r in self._q("SELECT * FROM disclosures ORDER BY seq DESC")]
@@ -235,8 +282,13 @@ class DiscloseIn(BaseModel):
     regulator_signature: str = Field(..., max_length=200)
 
 
+class ChallengeIn(BaseModel):
+    challenge: dict
+
+
 def create_node_app(node: EvidenceNode):
-    """HTTP face of an evidence node: one endpoint for regulators, one health check. Runs on operator premises."""
+    """HTTP face of an evidence node, on operator premises: disclosure for regulators, the control plane's custody
+    challenge (availability monitoring), and a health check."""
     from fastapi import FastAPI, Request
     from fastapi.responses import JSONResponse
 
@@ -245,7 +297,8 @@ def create_node_app(node: EvidenceNode):
 
     @app.exception_handler(NodeError)
     async def err(request: Request, exc: NodeError):
-        return JSONResponse({"detail": exc.detail}, status_code=exc.status)
+        return JSONResponse({"detail": exc.detail, **({"refusal": exc.refusal} if exc.refusal else {})},
+                            status_code=exc.status)
 
     @app.get("/health")
     def health():
@@ -255,5 +308,9 @@ def create_node_app(node: EvidenceNode):
     @app.post("/v1/disclose")
     def disclose(body: DiscloseIn):
         return node.fulfil(body.token, body.regulator_signature)
+
+    @app.post("/v1/custody")
+    def custody(body: ChallengeIn):
+        return node.custody_proof(body.challenge)
 
     return app

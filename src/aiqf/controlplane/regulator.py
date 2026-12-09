@@ -64,15 +64,37 @@ class RegulatorClient:
             problems.append(f"{env['record_id']}: disclosed record differs from the sealed record")
         return problems
 
-    def redeem(self, token: dict, seals: list[dict]) -> dict:
-        """Redeem a disclosure token at the operator's evidence node and verify everything it returns."""
+    def report_nondisclosure(self, token: dict, *, fulfilment: dict | None = None,
+                             refusal: dict | None = None) -> dict:
+        """Report an authorised disclosure that did not happen. Under a certification agreement a proven
+        non-disclosure (the operator's own signed fulfilment or refusal) revokes the operator's certificate."""
+        body = {"token": token, **({"fulfilment": fulfilment} if fulfilment else {}),
+                **({"refusal": refusal} if refusal else {})}
+        return self._call("POST", "/v1/nondisclosures", body)
+
+    def redeem(self, token: dict, seals: list[dict], report: bool = True) -> dict:
+        """Redeem a disclosure token at the operator's evidence node and verify everything it returns. With
+        ``report``, a refusal, an unanswered request or (outside audits, which are closed by filing) authorised
+        records missing from the fulfilment are reported to the control plane as non-disclosure."""
         st = token["statement"]
         if not proofs.verify_signed(token, self.cp_public):
             raise ConnectorError("token is not signed by the control plane")
-        node = self.node_transport(st["evidence_endpoint"])
         sig = self.signer.current().sign(bytes.fromhex(token["statement_hash"]))
-        out = self._call("POST", "/v1/disclose", {"token": token, "regulator_signature": sig}, transport=node,
-                         headers={})
+        try:
+            r = self.node_transport(st["evidence_endpoint"]).post(
+                "/v1/disclose", json={"token": token, "regulator_signature": sig}, headers={})
+        except Exception as e:  # noqa: BLE001 - the node did not answer: the control plane challenges it at once
+            err = ConnectorError(f"evidence node did not answer: {type(e).__name__}: {e}")
+            if report:
+                err.report = self.report_nondisclosure(token)
+            raise err from e
+        if r.status_code >= 400:
+            body = r.json() or {}
+            err = ConnectorError(f"POST /v1/disclose -> {r.status_code}: {body}")
+            if report and body.get("refusal"):  # the operator's signed refusal of a genuine token
+                err.report = self.report_nondisclosure(token, refusal=body["refusal"])
+            raise err
+        out = r.json()
         by_id = {s["envelope"]["record_id"]: s for s in seals}
         problems, verified = [], {}
         ful = out["fulfilment"]
@@ -90,8 +112,12 @@ class RegulatorClient:
                 verified[rid] = p | {"ingest": by_id[rid]["ingest"]}
         missing = [rid for rid in st["records"] if rid not in verified and rid not in
                    {x.split(":")[0] for x in problems}]
-        return {"records": verified, "missing": sorted(set(missing) | set(out.get("missing", []))),
-                "problems": problems, "fulfilment": ful}
+        result = {"records": verified, "missing": sorted(set(missing) | set(out.get("missing", []))),
+                  "problems": problems, "fulfilment": ful}
+        if report and st["purpose"] != "audit" and set(st["records"]) - {d["record_id"] for d in
+                                                                         ful["statement"].get("disclosed", [])}:
+            result["nondisclosure_report"] = self.report_nondisclosure(token, fulfilment=ful)
+        return result
 
     # ------------------------------------------------------------------ live access
     def query(self, grant_id: str, **kw) -> dict:
@@ -117,7 +143,8 @@ class RegulatorClient:
         records = matched
         return {k: v for k, v in res.items() if k not in ("seals", "token")} | {
             "count": len(records), "records": records, "missing": got["missing"], "problems": problems,
-            "fulfilment": got["fulfilment"], "verified": not problems and not got["missing"]}
+            "fulfilment": got["fulfilment"], "verified": not problems and not got["missing"],
+            **{k: got[k] for k in ("nondisclosure_report",) if k in got}}
 
     def trace(self, grant_id: str, record_id: str, depth: int = 2) -> dict:
         res = self._call("GET", f"/v1/records/{record_id}/trace?grant_id={grant_id}&depth={depth}")
@@ -131,7 +158,8 @@ class RegulatorClient:
                 n["proof"] = p
                 fields = {k: v["value"] for k, v in p["disclosed"].items()}
                 n["rules"] = self._rules_for(n, fields, res)
-        return res | {"missing": got["missing"], "problems": got["problems"], "fulfilment": got["fulfilment"]}
+        return res | {"missing": got["missing"], "problems": got["problems"], "fulfilment": got["fulfilment"],
+                      **{k: got[k] for k in ("nondisclosure_report",) if k in got}}
 
     def _rules_for(self, node: dict, fields: dict, trace: dict) -> list[dict]:
         kinds = {n["record_id"]: n["record_type"] for n in trace["nodes"]}

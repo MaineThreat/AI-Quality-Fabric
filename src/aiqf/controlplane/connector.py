@@ -165,12 +165,14 @@ class OperatorConnector:
     # ------------------------------------------------------------------ certification
     def commit_to_access(self, operation_id: str, evidence_latency_hours: int = 24,
                          commitment_id: str | None = None) -> dict:
-        """Sign the standing commitment certification requires: live query, selective disclosure, decision-pathway
-        trace and unannounced audits, with evidence sealed within ``evidence_latency_hours`` of the event."""
-        statement = {"format": "aiqf-cp-access-commitment/1",
+        """Sign the certification agreement: live query, selective disclosure, decision-pathway trace and unannounced
+        audits; an evidence node reachable at all times (operator custody); non-disclosure of authorised evidence is
+        a breach; evidence sealed within ``evidence_latency_hours`` of the event."""
+        statement = {"format": "aiqf-cp-access-commitment/2",
                      "commitment_id": commitment_id or f"com-{uuid.uuid4().hex[:12]}", "operator_org": self.org_id,
                      "operation_id": operation_id, "live_query": True, "selective_disclosure": True,
                      "decision_pathway_trace": True, "unannounced_audits": True,
+                     "continuous_node_availability": True, "nondisclosure_is_breach": True,
                      "evidence_latency_hours": evidence_latency_hours, "made_at": _now()}
         s = self.signer.current()
         return self._call("POST", f"/v1/operations/{operation_id}/commitments", {

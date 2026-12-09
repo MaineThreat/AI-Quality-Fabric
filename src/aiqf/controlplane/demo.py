@@ -34,7 +34,7 @@ from pathlib import Path
 from aiqf.control.signing import Signer
 from aiqf.controlplane import certification
 from aiqf.controlplane.connector import OperatorConnector
-from aiqf.controlplane.node import EvidenceNode
+from aiqf.controlplane.node import EvidenceNode, NodeError
 from aiqf.controlplane.service import ControlPlane, CPError
 
 BANK, NW, RDH = "lsb-fraud-interdiction", "nw-agv-fleet", "rdh-sepsis-alerts"
@@ -100,6 +100,23 @@ class DirectTransport:
                 self.cp, p, json["statement"], json["operator_signature"], json["operator_key_id"]))
         if path.startswith("/v1/operations/") and path.endswith("/certificate"):
             return self._run(lambda: certification.issue(self.cp, p, path.split("/")[3]))
+        return _Resp(404, {"detail": path})
+
+
+class DirectNodeTransport:
+    """In-process transport to an evidence node (disclosure and custody challenge), for the demo and tests."""
+
+    def __init__(self, node: EvidenceNode):
+        self.node = node
+
+    def post(self, path, json=None, headers=None):
+        try:
+            if path == "/v1/custody":
+                return _Resp(200, self.node.custody_proof(json["challenge"]))
+            if path == "/v1/disclose":
+                return _Resp(200, self.node.fulfil(json["token"], json["regulator_signature"]))
+        except NodeError as e:
+            return _Resp(e.status, {"detail": e.detail, **({"refusal": e.refusal} if e.refusal else {})})
         return _Resp(404, {"detail": path})
 
 
@@ -355,10 +372,17 @@ def seed(cp: ControlPlane, *, days: int = 90, decisions: int = 80, seed_value: i
                           "access_review": ["*"]},
                    random_audit=True, **window)
     # ------------------------------------------------------------ certification: commitment, then certificate
-    certificates = {}
-    for c, op in ((bank, BANK), (nw, NW), (rdh, RDH)):
-        c.commit_to_access(op, evidence_latency_hours=24)
-        certificates[op] = c.request_certificate(op)["certificate"]["statement"]["certificate_id"]
+    # Riverside's node must answer the control plane's custody challenge; at seed time it is reached in-process.
+    previous_transport = cp.node_transport
+    cp.node_transport = lambda endpoint: DirectNodeTransport(node)
+    try:
+        certification.probe(cp, RDH)
+        certificates = {}
+        for c, op in ((bank, BANK), (nw, NW), (rdh, RDH)):
+            c.commit_to_access(op, evidence_latency_hours=24)
+            certificates[op] = c.request_certificate(op)["certificate"]["statement"]["certificate_id"]
+    finally:
+        cp.node_transport = previous_transport
     out = {"credentials": creds, "grants": [g1["grant_id"], g2["grant_id"], g3["grant_id"]],
            "operations": [BANK, NW, RDH], "planted": PLANTED, "node_endpoint": node_endpoint,
            "certificates": certificates}

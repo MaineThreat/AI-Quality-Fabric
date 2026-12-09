@@ -201,13 +201,19 @@ An operator that connects an operation and opens it to regulators receives a **c
 
 **Operation-wide criteria** (all must hold):
 
-1. **Access commitment.** The operator has signed `aiqf-cp-access-commitment/1`: live query, selective disclosure, decision-pathway trace and unannounced audits all `true`, and evidence sealed within `evidence_latency_hours` (1 to 168) of the event.
+1. **Access commitment (the certification agreement).** The operator has signed `aiqf-cp-access-commitment/2`, with every term `true`:
+   - live query, selective disclosure, decision-pathway trace and unannounced audits;
+   - **continuous node availability**: its evidence node is reachable at all times;
+   - **non-disclosure is a breach**.
+
+   It also commits to sealing evidence within `evidence_latency_hours` (1 to 168) of the event.
 2. **Operator key.** The operator holds an uncompromised registered signing key.
 3. **Evidence integrity.** Every sealed record verifies: chain, operator signatures, control-plane countersignatures.
 4. **Live evidence.** Evidence has been recorded within the last 7 days.
 5. **Evidence latency.** Since the commitment, every record was sealed within the committed time of its event. This is checked from the control plane's signed ingest times.
 6. **Regulator access.** A registered regulator holds an active grant permitting live query and unannounced audits.
-7. **Audit cooperation.** No sampled record was withheld from a regulator's audit in the last 90 days.
+7. **Evidence node available** (operator custody only). The node answered the control plane's latest custody challenge, and that answer is no older than `AIQF_CP_PROBE_MAX_AGE` (600 s by default). See below.
+8. **No violations.** No unresolved violation of the certification agreement: non-disclosure of authorised evidence, or loss of custody.
 
 **Issuing.** `POST /v1/operations/{id}/certificate` (operator). The control plane evaluates the criteria (preview: `GET /v1/operations/{id}/certification`) and refuses with 422 if the operation is not certifiable. Otherwise it signs an `aiqf-cp-certificate/1` containing:
 
@@ -224,12 +230,51 @@ A new certificate supersedes the previous one.
 | Status | When |
 |---|---|
 | `active` | every certified claim holds |
-| `suspended` | a criterion fails, or a framework has dropped below its certified level. For example: the regulator's grant was revoked, evidence went stale or was sealed late, a record was withheld from an audit, or an audit finding hit a *Verified Compliant* framework. It is reinstated automatically when the claims hold again |
-| `revoked` | revoked by the control plane, surrendered by the operator, or the operator withdrew its access commitment |
+| `suspended` | a criterion fails, or a framework has dropped below its certified level. For example: the evidence node did not answer its latest challenge or has not answered recently; the regulator's grant was revoked; evidence went stale or was sealed late; an audit finding hit a *Verified Compliant* framework. It is reinstated automatically when the claims hold again |
+| `revoked` | a **violation of the certification agreement** (below); revoked by the control plane or surrendered by the operator; or the operator withdrew its access commitment. A revoked certificate never returns |
 | `superseded` | a newer certificate was issued |
 | `expired` | the validity period ended |
 
-The full status history is in the signed status, and commitments, attestations, certificates and status events are append-only.
+The full status history is in the signed status. Commitments, attestations, certificates, status events, node challenges and violations are all append-only. **Only an `active` certificate is in good standing**: the verifier exits 3 for any other status, and the badge shows it.
+
+**The certification agreement: availability and non-disclosure.**
+
+*Availability.* For an operator-hosted operation, the company's evidence node must be reachable at all times. The control plane checks this by challenging each node on a schedule (`AIQF_CP_PROBE_SECONDS`; `aiqf cp serve --probe-seconds 60`; or on demand with `POST /v1/operations/{id}/probe` or `aiqf cp probe`). A challenge (`aiqf-cp-custody-challenge/1`) is signed by the control plane and names:
+
+- randomly chosen sealed records, plus the latest one;
+- a nonce;
+- an issue time; it expires after two minutes.
+
+The node (`POST /v1/custody`) must answer, under the operator's key, with an `aiqf-node-custody-proof/1`. The proof gives the envelope hash of each challenged record and the length and head of its own verified chain. No content is sent. Every challenge and its outcome is recorded (`GET /v1/operations/{id}/probes`), and the evaluation reports the node's answer rate over 30 days. Outcomes:
+
+- **ok**: the hashes match the seals and the chain is as long as the control plane's, with the same head;
+- **unreachable or invalid** (no answer, an error, a wrong key, or not an answer to this challenge): the certificate is **suspended**, and is reinstated when the node answers again. A missed or stale challenge counts the same way, so "available at all times" is checked continuously, not assumed;
+- **custody failure** (the node answers but no longer holds sealed evidence, or its chain is shorter or different): this is a **violation**.
+
+*Non-disclosure is a violation.* The following are proven by the operator's own signature:
+
+- a sampled record withheld from an audit: the operator's signed fulfilment omits it;
+- authorised records omitted from the fulfilment of a live query or trace;
+- a signed refusal (`aiqf-node-refusal/1`) of a genuine token, presented by its regulator, while the grant still stood at the control plane. A node signs a refusal whenever it declines a verified token for any reason other than replay;
+- a node that has lost sealed evidence.
+
+The regulator client reports refusals and omissions automatically (`POST /v1/nondisclosures`, with the token and the operator's signed evidence). The control plane verifies the report and records the violation. Each violation:
+
+- **revokes every current certificate** of the operation;
+- appears in the violation register (`GET /v1/violations`), which regulators read and in which operators see their own entries;
+- is written to the signed access log, which the operator reads;
+- blocks any new certificate until the control plane resolves it after review (`POST /v1/violations/{id}/resolve`).
+
+Some events do **not** count as a violation:
+
+- a refusal after the operator properly revoked the grant at the control plane;
+- a report that the node simply did not answer. The regulator cannot prove that alone, so the control plane challenges the node at once instead; an unreachable node is suspended, not revoked.
+
+Tests cover each of these cases, and an end-to-end run over HTTP shows the full sequence:
+
+1. the node is stopped, and the certificate is suspended at the next challenge;
+2. the node is restarted, and the certificate is active again;
+3. the node withholds a record from a live query, the regulator's client reports it, and the certificate is revoked.
 
 **Operator custody: verification by the regulator.** For a hosted operation the control plane can certify *Live-Audit Ready* on its own, but not *Verified Compliant*, because it never sees the content. A regulator runs `RegulatorClient.attest_compliance` (`aiqf regulator attest`), which assesses every requirement from verified disclosures, signs an `aiqf-regulator-compliance-attestation/1` and files it (`POST /v1/attestations`). The control plane accepts it only if all of the following hold:
 
@@ -249,7 +294,7 @@ In the demo, the hospital is *Live-Audit Ready* on four frameworks until the hea
 
 `scripts/verify_certificate.py` imports nothing from `aiqf`. It checks both signatures, that the status names this certificate and its hash, and that the status is fresh. Exit codes: 0 verified and active, 3 verified but not active, 1 forged, altered or mismatched. Regulators see the whole register at `GET /v1/certificates` and in the console's Certification tab.
 
-![Certification register and live evaluation (operator view)](../img/controlplane/11-certification-operator.png)
+![Certification register, violations and live evaluation (regulator view, after a non-disclosure)](../img/controlplane/10-certification-regulator.png)
 
 ## Access transparency log
 
@@ -314,5 +359,5 @@ Tests assert that compliance (operator, regulator and regulator-client views) an
 - **Completeness:** the control plane proves that nothing submitted was changed, not that everything was submitted. Mitigations: decision receipts that the T=0 gate makes before acting, gap detection between receipt sequences, and reconciliation against operational volumes.
 - **Signed times are asserted by the signer.** There is no external timestamp authority or public transparency-log anchoring yet.
 - **Infrastructure is demo-grade:** a single SQLite node, API keys instead of mutual TLS/OIDC, no HSM/KMS, and no participant onboarding or verification workflow.
-- **A certificate is not a legal determination of compliance.** It states what the platform verified, on what basis and as of when. *Verified Compliant* is only as complete as the regulatory map's modelling of the framework, and in operator custody it rests on a regulator's attestation. An accredited third-party assessor role, distinct from supervisory regulators, would be a natural extension. Willingness to be audited is evidenced by the signed commitment, the grants and audit cooperation. The platform cannot compel an operator's node to answer, but it suspends the certificate when it does not.
+- **A certificate is not a legal determination of compliance.** It states what the platform verified, on what basis and as of when. *Verified Compliant* is only as complete as the regulatory map's modelling of the framework, and in operator custody it rests on a regulator's attestation. An accredited third-party assessor role, distinct from supervisory regulators, would be a natural extension. Willingness to be audited is evidenced by the signed commitment, the grants, continuous custody challenges and the violation register. The platform cannot compel an operator's node to answer; it suspends the certificate when the node is unreachable and revokes it on proven non-disclosure. Availability is sampled at the challenge interval, not continuously; an outage shorter than the interval can go unseen. A node that refuses with a 5xx error instead of a signed refusal is treated as unavailable, not as a proven breach.
 - **The regulatory mapping** consists of illustrative engineering interpretations, not legal advice. It is reviewable configuration, meant to be maintained by compliance and legal staff. Whether a grant satisfies a statutory access right is a legal question the platform records but does not decide.

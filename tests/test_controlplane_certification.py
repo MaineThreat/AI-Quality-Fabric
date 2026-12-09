@@ -22,6 +22,7 @@ from aiqf.controlplane.demo import (
     CERTIFIED_AFTER_ATTESTATION,
     NW,
     RDH,
+    DirectNodeTransport,
     DirectTransport,
     seed,
 )
@@ -112,7 +113,8 @@ def test_no_certificate_without_a_signed_access_commitment(plat):
     assert e.value.status == 422 and "access_commitment" in e.value.detail
     good = {"format": certification.COMMITMENT_FORMAT, "commitment_id": "com-x", "operator_org": "lakeside-bank",
             "operation_id": BANK, "live_query": True, "selective_disclosure": True, "decision_pathway_trace": True,
-            "unannounced_audits": False, "evidence_latency_hours": 24, "made_at": "2026-01-01T00:00:00+00:00"}
+            "unannounced_audits": False, "continuous_node_availability": True, "nondisclosure_is_breach": True,
+            "evidence_latency_hours": 24, "made_at": "2026-01-01T00:00:00+00:00"}
     s = plat["res"]["signers"]["lakeside-bank"].current()
     sign = lambda st: s.sign(bytes.fromhex(proofs.sha256(proofs.canonical(st))))  # noqa: E731
     with pytest.raises(CPError, match="unannounced_audits"):  # every element of the commitment is required
@@ -162,7 +164,7 @@ def test_stale_evidence_and_expiry(plat):
     assert s["statement"]["status"] == "expired"
 
 
-def test_operator_withholding_from_an_audit_suspends_its_certificate(plat):
+def test_operator_withholding_from_an_audit_is_a_violation_that_revokes(plat):
     cp, who = plat["cp"], plat["who"]
     reg = plat["regulator"](RDH)
     plan = cp.audit(who["health-regulator"], "grant-rdh-hoa-2026", nonce="withhold-cert-1", sample_size=4)
@@ -174,7 +176,10 @@ def test_operator_withholding_from_an_audit_suspends_its_certificate(plat):
                              plat["res"]["signers"]["health-regulator"])
     cp.file_audit(who["health-regulator"], plan["statement"]["audit_id"], findings, got["fulfilment"])
     s = status_of(plat, RDH)
-    assert s["status"] == "suspended" and any(r.startswith("audit_cooperation") and gone in r for r in s["reasons"])
+    assert s["status"] == "revoked" and "violation of the certification agreement" in s["reasons"][0]
+    assert gone in s["reasons"][0]
+    v = certification.violations(cp, who["health-regulator"], RDH)
+    assert len(v) == 1 and v[0]["kind"] == "nondisclosure" and v[0]["resolved_at"] is None
 
 
 # ---------------------------------------------------------------- operator custody: verified by the regulator
@@ -275,3 +280,139 @@ def test_connector_checks_the_certificate_signature(plat):
     nw.cp_public = Signer.generate().public  # not the control plane
     with pytest.raises(ConnectorError, match="not signed by the control plane"):
         nw.request_certificate(NW)
+
+
+# ---------------------------------------------------------------- the certification agreement: availability, non-disclosure
+class _Down:
+    def post(self, *a, **k):
+        raise ConnectionError("connection refused")
+
+
+def _attach(plat, transport):
+    plat["cp"].node_transport = lambda endpoint: transport
+
+
+def test_commitment_binds_continuous_availability_and_nondisclosure_as_breach(plat):
+    c = certification.active_commitment(plat["cp"], RDH)["statement"]
+    assert c["continuous_node_availability"] is True and c["nondisclosure_is_breach"] is True
+
+
+def test_an_unreachable_evidence_node_takes_the_certificate_out_of_active_status(plat):
+    cp = plat["cp"]
+    _attach(plat, _Down())
+    r = certification.probe(cp, RDH)
+    assert r["outcome"] == "unreachable"
+    s = status_of(plat, RDH)
+    assert s["status"] == "suspended" and any(x.startswith("evidence_node_available") for x in s["reasons"])
+    assert certification.violations(cp, plat["who"]["health-regulator"], RDH) == []  # an outage is not a breach
+    _attach(plat, DirectNodeTransport(plat["res"]["node"]))
+    assert certification.probe(cp, RDH)["outcome"] == "ok"
+    s = status_of(plat, RDH)
+    assert s["status"] == "active" and [h["status"] for h in s["history"]][-2:] == ["suspended", "active"]
+    # "at all times": without a fresh answer the certificate is not active either
+    later = certification.status(cp, plat["res"]["certificates"][RDH],
+                                 now=datetime.now(UTC) + certification.PROBE_MAX_AGE + timedelta(minutes=1))
+    assert later["statement"]["status"] == "suspended"
+
+
+def test_a_node_that_lost_sealed_evidence_is_a_custody_violation(plat):
+    cp, node, who = plat["cp"], plat["res"]["node"], plat["who"]
+    _attach(plat, DirectNodeTransport(node))
+    last = cp._one("SELECT record_id FROM records WHERE operation_id=? ORDER BY seq DESC LIMIT 1", RDH)["record_id"]
+    row = node.db.execute("SELECT * FROM node_records WHERE record_id=?", (last,)).fetchone()
+    node.db.execute("DELETE FROM node_records WHERE record_id=?", (last,))
+    r = certification.probe(cp, RDH)
+    assert r["outcome"] == "custody_failure" and last in r["detail"]["missing"] and r["violation_id"]
+    assert status_of(plat, RDH)["status"] == "revoked"
+    with pytest.raises(CPError) as e:  # no new certificate while the violation is open
+        certification.issue(cp, who["riverside-health"], RDH)
+    assert e.value.status == 422 and "no_violations" in e.value.detail
+    with pytest.raises(CPError):  # only the control plane resolves violations
+        certification.resolve_violation(cp, who["riverside-health"], r["violation_id"], "Restored from backup")
+    node.db.execute("INSERT INTO node_records VALUES (?,?,?,?,?,?,?,?,?,?,?)", tuple(row))
+    certification.resolve_violation(cp, who["control-plane"], r["violation_id"], "Restored from verified backup")
+    assert certification.probe(cp, RDH)["outcome"] == "ok"
+    new = certification.issue(cp, who["riverside-health"], RDH)
+    assert new["status"]["statement"]["status"] == "active"
+    assert status_of(plat, RDH)["status"] == "revoked"  # the revoked certificate never comes back
+
+
+def test_records_missing_from_a_live_query_are_a_violation(plat):
+    cp, node = plat["cp"], plat["res"]["node"]
+    reg = plat["regulator"](RDH)
+    q0 = cp.query(plat["who"]["health-regulator"], "grant-rdh-hoa-2026", record_types=["human_oversight"], limit=3)
+    gone = q0["seals"][0]["envelope"]["record_id"]
+    node.db.execute("DELETE FROM node_records WHERE record_id=?", (gone,))
+    q = reg.query("grant-rdh-hoa-2026", record_types=["human_oversight"], limit=3)
+    rep = q.get("nondisclosure_report") or {}
+    assert q["missing"] == [gone] and rep.get("missing") == [gone] and rep.get("violation_id")
+    s = status_of(plat, RDH)
+    assert s["status"] == "revoked" and gone in s["reasons"][0]
+
+
+def test_refusing_an_authorised_token_is_a_violation(plat):
+    node = plat["res"]["node"]
+    reg = plat["regulator"](RDH)
+    node.revoke_grant("grant-rdh-hoa-2026")  # revoked on the node only: the grant still stands at the control plane
+    with pytest.raises(ConnectorError) as e:
+        reg.query("grant-rdh-hoa-2026", record_types=["incident_report"])
+    assert e.value.report["authorised_at_refusal"] is True and e.value.report["violation_id"]
+    assert status_of(plat, RDH)["status"] == "revoked"
+
+
+def test_a_refusal_after_the_grant_was_properly_revoked_is_not_a_violation(plat):
+    cp, who = plat["cp"], plat["who"]
+    reg = plat["regulator"](RDH)
+    q = cp.query(who["health-regulator"], "grant-rdh-hoa-2026", record_types=["incident_report"])
+    plat["operator"](RDH).revoke_grant("grant-rdh-hoa-2026", "Survey closed; access ends as agreed")
+    with pytest.raises(ConnectorError) as e:
+        reg.redeem(q["token"], q["seals"])
+    assert e.value.report["authorised_at_refusal"] is False and e.value.report["violation_id"] is None
+    assert certification.violations(cp, who["health-regulator"], RDH) == []
+    assert status_of(plat, RDH)["status"] == "suspended"  # no grant: not live-auditable, but no breach
+
+
+def test_an_unanswered_disclosure_makes_the_control_plane_challenge_the_node(plat):
+    _attach(plat, _Down())
+    reg = RegulatorClient(plat["http"], plat["res"]["credentials"]["health-regulator"]["api_key"],
+                          plat["res"]["signers"]["health-regulator"], plat["signer"].public,
+                          node_transport=lambda endpoint: _Down())
+    with pytest.raises(ConnectorError, match="did not answer") as e:
+        reg.query("grant-rdh-hoa-2026", record_types=["incident_report"])
+    assert e.value.report["probe"]["outcome"] == "unreachable" and e.value.report["violation_id"] is None
+    assert status_of(plat, RDH)["status"] == "suspended"
+
+
+def test_nondisclosure_reports_must_carry_the_operators_own_signed_evidence(plat):
+    cp, who = plat["cp"], plat["who"]
+    q = cp.query(who["health-regulator"], "grant-rdh-hoa-2026", record_types=["incident_report"])
+    with pytest.raises(CPError) as e:  # a token issued to someone else
+        certification.report_nondisclosure(cp, who["fin-supervisor"], q["token"])
+    assert e.value.status == 403
+    fake = proofs.signed({"format": "aiqf-node-fulfilment/1", "token_id": q["token"]["statement"]["token_id"],
+                          "disclosed": [], "missing": [], "at": datetime.now(UTC).isoformat()},
+                         plat["res"]["signers"]["health-regulator"])  # signed by the regulator, not the operator
+    with pytest.raises(CPError):
+        certification.report_nondisclosure(cp, who["health-regulator"], q["token"], fulfilment=fake)
+    forged = json.loads(json.dumps(q["token"]))
+    forged["statement"]["records"] = ["rec-invented"]
+    with pytest.raises(CPError, match="not a disclosure token"):
+        certification.report_nondisclosure(cp, who["health-regulator"], forged)
+    assert certification.violations(cp, who["health-regulator"]) == []
+
+
+def test_the_service_monitors_evidence_nodes_on_a_schedule(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setenv("AIQF_CP_PROBE_SECONDS", "0.05")
+    signer = Signer.generate()
+    app = create_controlplane_app(str(tmp_path / "cp.db"), signer)
+    res = seed(app.state.cp, node_db=str(tmp_path / "node.db"))
+    cp = app.state.cp
+    before = cp._one("SELECT count(*) AS n FROM node_probes")["n"]
+    cp.node_transport = lambda endpoint: DirectNodeTransport(res["node"])
+    with TestClient(app):
+        deadline = time.monotonic() + 10
+        while cp._one("SELECT count(*) AS n FROM node_probes")["n"] < before + 3 and time.monotonic() < deadline:
+            time.sleep(0.05)
+    assert cp._one("SELECT count(*) AS n FROM node_probes WHERE outcome='ok'")["n"] >= before + 3

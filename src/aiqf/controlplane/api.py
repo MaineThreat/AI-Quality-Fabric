@@ -10,15 +10,21 @@
     Certification     POST /v1/operations/{id}/commitments[/withdraw] · GET /v1/operations/{id}/certification
                       POST /v1/operations/{id}/certificate · POST /v1/attestations (regulators)
                       GET  /v1/certificates · POST /v1/certificates/{id}/revoke
+                      POST /v1/nondisclosures (regulators) · GET /v1/violations · POST /v1/violations/{id}/resolve
+                      GET  /v1/operations/{id}/probes · POST /v1/operations/{id}/probe (evidence-node monitoring)
     Public            GET  /v1/public/certificates/{id}[/badge.svg] · GET /v1/public/keys   (no credential)
     Verification      GET  /v1/control-plane/public-key · GET /v1/access-log/verify · GET /v1/operations/{id}/verify
 
 Every regulator action is authorised by one named grant and written to the signed access log, released or refused.
+With AIQF_CP_PROBE_SECONDS > 0 the service challenges every operator-hosted evidence node on that interval.
 """
 
 from __future__ import annotations
 
+import logging
 import os
+import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, Query, Request
@@ -93,6 +99,12 @@ class AttestationIn(BaseModel):
     attestation: dict
 
 
+class NondisclosureIn(BaseModel):
+    token: dict
+    fulfilment: dict | None = None
+    refusal: dict | None = None
+
+
 class QueryIn(BaseModel):
     grant_id: str
     record_types: list[str] | None = None
@@ -119,7 +131,29 @@ def create_controlplane_app(db_path: str | None = None, signer=None) -> FastAPI:
     if db_path != ":memory:":
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     cp = ControlPlane(db_path, signer)
-    app = FastAPI(title="AIQF Regulatory Control Plane", version="0.2.0-dev",
+    interval = float(os.getenv("AIQF_CP_PROBE_SECONDS", "0"))
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        stop = threading.Event()
+
+        def monitor():
+            log = logging.getLogger("aiqf.controlplane.monitor")
+            while not stop.wait(interval):
+                try:
+                    for r in certification.probe_all(cp):
+                        if r["outcome"] != "ok":
+                            log.warning("evidence node of %s: %s %s", r["operation_id"], r["outcome"], r["detail"])
+                except Exception:  # noqa: BLE001 - the monitor must outlive a bad round
+                    log.exception("evidence-node monitoring round failed")
+
+        t = threading.Thread(target=monitor, name="evidence-node-monitor", daemon=True) if interval > 0 else None
+        if t:
+            t.start()
+        yield
+        stop.set()
+
+    app = FastAPI(title="AIQF Regulatory Control Plane", version="0.2.0-dev", lifespan=lifespan,
                   description="Live, selectively disclosed, verifiable access to the evidence of autonomous operations.")
     app.state.cp = cp
 
@@ -287,6 +321,30 @@ def create_controlplane_app(db_path: str | None = None, signer=None) -> FastAPI:
     @app.post("/v1/certificates/{certificate_id}/revoke", tags=["certification"])
     def revoke_certificate(certificate_id: str, body: RevokeIn, p: Principal = Depends(principal)):
         return certification.revoke(cp, p, certificate_id, body.reason)
+
+    @app.post("/v1/nondisclosures", tags=["certification"])
+    def nondisclosure(body: NondisclosureIn, p: Principal = Depends(principal)):
+        return certification.report_nondisclosure(cp, p, body.token, fulfilment=body.fulfilment,
+                                                  refusal=body.refusal)
+
+    @app.get("/v1/violations", tags=["certification"])
+    def violations(operation_id: str | None = None, p: Principal = Depends(principal)):
+        return certification.violations(cp, p, operation_id)
+
+    @app.post("/v1/violations/{violation_id}/resolve", tags=["certification"])
+    def resolve(violation_id: str, body: RevokeIn, p: Principal = Depends(principal)):
+        return certification.resolve_violation(cp, p, violation_id, body.reason)
+
+    @app.get("/v1/operations/{operation_id}/probes", tags=["certification"])
+    def probes(operation_id: str, limit: int = Query(100, ge=1, le=1000), p: Principal = Depends(principal)):
+        return certification.probes(cp, p, operation_id, limit)
+
+    @app.post("/v1/operations/{operation_id}/probe", tags=["certification"])
+    def probe(operation_id: str, p: Principal = Depends(principal)):
+        if not (p.can("participants.manage") or (p.can("certification.manage") and
+                                                 cp.operation(operation_id)["org_id"] == p.org_id)):
+            raise CPError(403, "the control plane or the operation's operator may trigger a custody challenge")
+        return certification.probe(cp, operation_id)
 
     @app.get("/v1/public/certificates/{certificate_id}", tags=["public"])
     def public_certificate(certificate_id: str):

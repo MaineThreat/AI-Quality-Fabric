@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--role")
     k.add_argument("--expires", help="YYYY-MM-DD")
     cpp = sub.add_parser("cp", help="regulatory control plane: init, demo estate, serve, admin credentials")
-    cpp.add_argument("action", choices=["init", "demo", "serve", "credential"])
+    cpp.add_argument("action", choices=["init", "demo", "serve", "credential", "probe"])
     cpp.add_argument("--db", default=str(ROOT / "artifacts" / "controlplane.db"))
     cpp.add_argument("--key", default=str(ROOT / "secrets" / "controlplane" / "controlplane_ed25519.pem"))
     cpp.add_argument("--out", default=str(ROOT / "secrets" / "controlplane" / "demo_credentials.json"))
@@ -86,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
     cpp.add_argument("--actor", help="credential: person or service")
     cpp.add_argument("--port", type=int, default=8100)
     cpp.add_argument("--host", default="127.0.0.1")
+    cpp.add_argument("--probe-seconds", type=float, default=60,
+                     help="serve: challenge every operator-hosted evidence node this often (0 = off)")
     cpp.add_argument("--node-port", type=int, default=8200,
                      help="demo: port the operator-hosted evidence node will be served on (aiqf node serve)")
     nd = sub.add_parser("node", help="operator evidence node: keeps hosted content on operator premises")
@@ -427,9 +429,16 @@ def _controlplane(a) -> int:
         api_key, entry = ControlPlane(a.db, FileSigner(key)).issue_credential(None, a.org, a.role, a.actor)
         print(json.dumps(entry | {"api_key": api_key}, indent=2))
         return 0
+    if a.action == "probe":
+        from aiqf.controlplane import certification
+
+        out = certification.probe_all(ControlPlane(a.db, FileSigner(key)))
+        print(json.dumps(out, indent=2))
+        return 0 if all(r["outcome"] == "ok" for r in out) else 1
     import uvicorn
 
     os.environ["AIQF_CP_DB"], os.environ["AIQF_CP_KEY"] = a.db, str(key)
+    os.environ["AIQF_CP_PROBE_SECONDS"] = str(a.probe_seconds)
     uvicorn.run("aiqf.controlplane.api:create_controlplane_app", factory=True, host=a.host, port=a.port)
     return 0
 
