@@ -74,6 +74,35 @@ See [docs/governance/execution-control.md](docs/governance/execution-control.md)
 
 Connecting these controls to an external financial-risk platform (for example its model registry or recalibration engine) is **not part of Release 0.1**.
 
+## Regulatory control plane (0.2, in development)
+
+The control plane takes the evidence across the organisational boundary. Companies running autonomous operations connect to it, and so do regulators. Regulators can then **query, trace and audit decisions live and without notice**, under operator-signed, purpose-bound grants with **field-level selective disclosure**. Every answer carries a proof that the regulator can check against the operator's public key alone, and every access lands in a signed transparency log that the operator reads.
+
+| Capability | How | Verified by |
+|---|---|---|
+| Registry of operators, regulators and operations | `/v1/registry/*`, Ed25519 key per participant | `test_api_end_to_end_and_independent_verification` |
+| Evidence that neither side can rewrite | operator-signed, chained envelopes; control-plane countersigned ingest and checkpoints | `test_ingest_rejects_forgery_forks_and_cross_operator_submissions`, `test_evidence_store_is_append_only_and_tampering_is_detected` |
+| Selective disclosure | salted per-field commitments; withheld fields stay provable | `test_disclosure_reveals_only_allowed_fields_and_verifies`, `test_live_query_discloses_scope_only_with_verifiable_proofs` |
+| Decision pathway traceability | signed `refs`: decision → certificate, policy; ← human review, incident | `test_trace_shows_the_signed_pathway_and_withholds_out_of_scope_content` |
+| Regulatory mapping and compliance alignment | [`config/regulatory_map.toml`](config/regulatory_map.toml): 47 frameworks, 106 requirements, 43 pathway rules and 10 industry profiles. Covers AI, healthcare, medical devices, finance, manufacturing, pharma, automotive, logistics and robotics, energy, and employment | `test_compliance_finds_exactly_the_planted_gaps_in_both_views`, `test_regulatory_map_covers_the_regulated_industries`, `test_rule_kinds_across_regimes` |
+| Operator-hosted mode: companies keep their data, the control plane holds only seals | evidence node on operator premises; single-use, key-bound disclosure tokens; node-signed fulfilment; regulator-signed findings | `test_control_plane_holds_no_content_of_a_hosted_operation`, `test_tokens_are_bound_single_use_and_bounded_by_the_signed_grant`, `test_node_cannot_substitute_content`, `test_operator_withholding_a_sampled_record_is_itself_a_finding` |
+| Certification agreement enforced: the evidence node must be reachable at all times (signed custody challenges on a schedule; unreachable means suspended); non-disclosure is a violation that revokes the certificate | `aiqf cp serve --probe-seconds 60`; `POST /v1/nondisclosures`; `GET /v1/violations` | `test_an_unreachable_evidence_node_takes_the_certificate_out_of_active_status`, `test_a_node_that_lost_sealed_evidence_is_a_custody_violation`, `test_records_missing_from_a_live_query_are_a_violation`, `test_refusing_an_authorised_token_is_a_violation`, `test_the_service_monitors_evidence_nodes_on_a_schedule` |
+| Platform certification (QAAPI Certified): Live-Audit Ready / Verified Compliant per framework, signed, continuously re-evaluated, publicly verifiable | operator-signed access commitment; `POST /v1/operations/{id}/certificate`; `GET /v1/public/certificates/{id}`; regulator compliance attestations for operator custody; `scripts/verify_certificate.py` | `test_certificates_certify_exactly_what_the_evidence_supports`, `test_revoking_the_regulators_grant_suspends_and_a_new_grant_reinstates`, `test_operator_withholding_from_an_audit_suspends_its_certificate`, `test_hosted_operation_becomes_verified_compliant_only_on_a_regulators_attestation`, `test_standalone_verifier` |
+| What a grant lets a regulator assess | `GET /v1/grants/{id}/coverage` | `test_grant_coverage_tells_both_parties_what_a_grant_lets_the_regulator_assess` |
+| Unannounced random audits | sample fixed by the regulator's nonce plus a deterministic signature over the frozen population; re-derivable | `test_random_audit_is_unannounced_reproducible_and_finds_planted_gaps` |
+| Real T=0 receipts connected | `OperatorConnector.sync_receipts` | `test_real_t0_receipts_flow_into_the_control_plane_with_their_pathway` |
+
+```bash
+aiqf cp init --db artifacts/cp.db && rm artifacts/cp.db && aiqf cp demo --db artifacts/cp.db
+aiqf cp serve --db artifacts/cp.db     # console: http://127.0.0.1:8100/console
+aiqf node serve                        # the hosted operator's evidence node (content stays here)
+aiqf regulator audit                   # unannounced audit of the hosted operation, verified client-side
+aiqf regulator attest && aiqf operator certify   # regulator-verified compliance, then re-certification
+python scripts/verify_certificate.py cert.json --control-plane-key cp.pem
+```
+
+Design, protocol, trust model and limitations: [docs/controlplane/architecture.md](docs/controlplane/architecture.md).
+
 ## What the evidence shows, and what it does not
 
 Three distinctions are kept explicit throughout the code, tests and documentation:
