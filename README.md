@@ -74,6 +74,27 @@ See [docs/governance/execution-control.md](docs/governance/execution-control.md)
 
 Connecting these controls to an external financial-risk platform (for example its model registry or recalibration engine) is **not part of Release 0.1**.
 
+## Regulatory control plane (0.2, in development)
+
+The control plane takes the evidence across the organisational boundary. Companies running autonomous operations connect to it, and so do regulators. Regulators can then **query, trace and audit decisions live and without notice**, under operator-signed, purpose-bound grants with **field-level selective disclosure**. Every answer carries a proof that the regulator can check against the operator's public key alone, and every access lands in a signed transparency log that the operator reads.
+
+| Capability | How | Verified by |
+|---|---|---|
+| Registry of operators, regulators and operations | `/v1/registry/*`, Ed25519 key per participant | `test_api_end_to_end_and_independent_verification` |
+| Evidence that neither side can rewrite | operator-signed, chained envelopes; control-plane countersigned ingest and checkpoints | `test_ingest_rejects_forgery_forks_and_cross_operator_submissions`, `test_evidence_store_is_append_only_and_tampering_is_detected` |
+| Selective disclosure | salted per-field commitments; withheld fields stay provable | `test_disclosure_reveals_only_allowed_fields_and_verifies`, `test_live_query_discloses_scope_only_with_verifiable_proofs` |
+| Decision pathway traceability | signed `refs`: decision → certificate, policy; ← human review, incident | `test_trace_shows_the_signed_pathway_and_withholds_out_of_scope_content` |
+| Regulatory mapping and compliance alignment | [`config/regulatory_map.toml`](config/regulatory_map.toml): EU AI Act, ISO/IEC 42001, NIST AI RMF, SR 11-7 | `test_compliance_finds_the_planted_gaps_in_both_views` |
+| Unannounced random audits | sample fixed by the regulator's nonce plus a deterministic signature over the frozen population; re-derivable | `test_random_audit_is_unannounced_reproducible_and_finds_planted_gaps` |
+| Real T=0 receipts connected | `OperatorConnector.sync_receipts` | `test_real_t0_receipts_flow_into_the_control_plane_with_their_pathway` |
+
+```bash
+aiqf cp init --db artifacts/cp.db && rm artifacts/cp.db && aiqf cp demo --db artifacts/cp.db
+aiqf cp serve --db artifacts/cp.db     # console: http://127.0.0.1:8100/console
+```
+
+Design, protocol, trust model and limitations: [docs/controlplane/architecture.md](docs/controlplane/architecture.md).
+
 ## What the evidence shows, and what it does not
 
 Three distinctions are kept explicit throughout the code, tests and documentation:

@@ -31,7 +31,7 @@ aiqf = "aiqf.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-aiqf = ["api/static/*.html"]
+aiqf = ["api/static/*.html", "controlplane/static/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

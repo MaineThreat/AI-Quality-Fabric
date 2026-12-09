@@ -1,0 +1,237 @@
+"""HTTP API of the regulatory control plane (a separate service from the operator's governed model API).
+
+    Registry          GET  /v1/registry/operations[/{id}] · GET /v1/registry/participants · GET /v1/mapping
+    Operators         POST /v1/operations · POST /v1/operations/{id}/records · GET /v1/operations/{id}/checkpoint
+                      POST /v1/grants · POST /v1/grants/{id}/revoke
+    Regulators        POST /v1/disclosure/query · GET /v1/records/{id}/trace · POST /v1/audits
+    Both              GET  /v1/grants · GET /v1/operations/{id}/compliance · GET /v1/audits[/{id}] · GET /v1/access-log
+    Administration    POST /v1/participants · POST /v1/participants/{org}/credentials
+    Verification      GET  /v1/control-plane/public-key · GET /v1/access-log/verify · GET /v1/operations/{id}/verify
+
+Every regulator action is authorised by one named grant and written to the signed access log, released or refused.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from pydantic import BaseModel, Field
+
+from aiqf.control.signing import FileSigner
+from aiqf.controlplane.service import ControlPlane, CPError, Principal
+from aiqf.scenarios import ROOT
+
+STATIC = Path(__file__).parent / "static"
+
+
+class ParticipantIn(BaseModel):
+    org_id: str = Field(..., min_length=1, max_length=64)
+    kind: str
+    name: str = Field(..., min_length=1, max_length=200)
+    public_pem: str = Field(..., max_length=2000)
+    jurisdiction: str | None = Field(None, max_length=100)
+
+
+class CredentialIn(BaseModel):
+    role: str
+    actor: str = Field(..., min_length=1, max_length=200)
+    expires: str | None = None
+
+
+class OperationIn(BaseModel):
+    operation_id: str = Field(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
+    name: str = Field(..., min_length=1, max_length=200)
+    sector: str = Field("", max_length=100)
+    autonomy_level: str = Field("", max_length=100)
+    jurisdictions: list[str] = Field(default_factory=list, max_length=50)
+    frameworks: list[str] = Field(default_factory=list, max_length=20)
+    description: str = Field("", max_length=2000)
+
+
+class SubmissionIn(BaseModel):
+    envelope: dict
+    operator_signature: str = Field(..., max_length=200)
+    operator_key_id: str = Field(..., max_length=64)
+    fields: dict
+    salts: dict
+
+
+class GrantIn(BaseModel):
+    terms: dict
+    operator_signature: str = Field(..., max_length=200)
+    operator_key_id: str = Field(..., max_length=64)
+
+
+class RevokeIn(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=2000)
+
+
+class QueryIn(BaseModel):
+    grant_id: str
+    record_types: list[str] | None = None
+    occurred_from: str | None = None
+    occurred_to: str | None = None
+    where: dict | None = None
+    limit: int = Field(100, ge=1, le=500)
+
+
+class AuditIn(BaseModel):
+    grant_id: str
+    nonce: str = Field(..., min_length=8, max_length=128)
+    sample_size: int = Field(10, ge=1, le=200)
+    record_type: str = "decision_receipt"
+
+
+def create_controlplane_app(db_path: str | None = None, signer=None) -> FastAPI:
+    db_path = db_path or os.getenv("AIQF_CP_DB", str(ROOT / "artifacts" / "controlplane.db"))
+    if signer is None:
+        key = Path(os.getenv("AIQF_CP_KEY", ROOT / "secrets" / "controlplane" / "controlplane_ed25519.pem"))
+        if not key.exists():
+            raise RuntimeError(f"No control-plane signing key at {key}: run `aiqf cp init`")
+        signer = FileSigner(key)
+    if db_path != ":memory:":
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    cp = ControlPlane(db_path, signer)
+    app = FastAPI(title="AIQF Regulatory Control Plane", version="0.2.0-dev",
+                  description="Live, selectively disclosed, verifiable access to the evidence of autonomous operations.")
+    app.state.cp = cp
+
+    @app.exception_handler(CPError)
+    async def cp_error(request: Request, exc: CPError):
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status)
+
+    def principal(x_api_key: str = Header(default="")) -> Principal:
+        return cp.authenticate(x_api_key)
+
+    def need(perm: str):
+        def dep(p: Principal = Depends(principal)) -> Principal:
+            if not p.can(perm):
+                raise CPError(403, f"role {p.role} may not {perm}")
+            return p
+        return dep
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "service": "regulatory-control-plane", "control_plane_key_id": signer.key_id}
+
+    @app.get("/v1/control-plane/public-key", response_class=PlainTextResponse)
+    def public_key():
+        return signer.public_pem().decode()
+
+    # ---------------------------------------------------------------- registry
+    @app.get("/v1/registry/operations", tags=["registry"])
+    def registry(_: Principal = Depends(need("registry.read"))):
+        return cp.registry()
+
+    @app.get("/v1/registry/operations/{operation_id}", tags=["registry"])
+    def registry_one(operation_id: str, _: Principal = Depends(need("registry.read"))):
+        return cp.operation(operation_id)
+
+    @app.get("/v1/registry/participants", tags=["registry"])
+    def participants(_: Principal = Depends(need("registry.read"))):
+        return cp.participants()
+
+    @app.get("/v1/mapping", tags=["registry"])
+    def mapping(_: Principal = Depends(principal)):
+        return cp.map.public()
+
+    @app.get("/v1/whoami", tags=["registry"])
+    def whoami(p: Principal = Depends(principal)):
+        return p.__dict__
+
+    # ---------------------------------------------------------------- administration
+    @app.post("/v1/participants", tags=["administration"])
+    def add_participant(body: ParticipantIn, p: Principal = Depends(principal)):
+        return cp.register_participant(p, body.org_id, body.kind, body.name, body.public_pem, body.jurisdiction)
+
+    @app.post("/v1/participants/{org_id}/credentials", tags=["administration"])
+    def add_credential(org_id: str, body: CredentialIn, p: Principal = Depends(principal)):
+        key, entry = cp.issue_credential(p, org_id, body.role, body.actor, body.expires)
+        return entry | {"api_key": key, "note": "shown once; only its hash is stored"}
+
+    # ---------------------------------------------------------------- operators
+    @app.post("/v1/operations", tags=["operators"])
+    def add_operation(body: OperationIn, p: Principal = Depends(principal)):
+        return cp.register_operation(p, body.operation_id, body.name, sector=body.sector,
+                                     autonomy_level=body.autonomy_level, jurisdictions=body.jurisdictions,
+                                     frameworks=body.frameworks, description=body.description)
+
+    @app.post("/v1/operations/{operation_id}/records", tags=["operators"])
+    def submit(operation_id: str, body: SubmissionIn, p: Principal = Depends(principal)):
+        return cp.submit(p, operation_id, body.model_dump())
+
+    @app.get("/v1/operations/{operation_id}/checkpoint", tags=["verification"])
+    def checkpoint(operation_id: str, _: Principal = Depends(need("registry.read"))):
+        return cp.checkpoint(operation_id)
+
+    @app.get("/v1/operations/{operation_id}/verify", tags=["verification"])
+    def verify_operation(operation_id: str, p: Principal = Depends(principal)):
+        op = cp.operation(operation_id)
+        if p.org_id != op["org_id"] and p.kind != "control_plane":
+            raise CPError(403, "regulators verify through disclosures and audits; operators verify their own")
+        return cp.verify_operation(operation_id)
+
+    @app.post("/v1/grants", tags=["grants"])
+    def add_grant(body: GrantIn, p: Principal = Depends(principal)):
+        return cp.create_grant(p, body.terms, body.operator_signature, body.operator_key_id)
+
+    @app.post("/v1/grants/{grant_id}/revoke", tags=["grants"])
+    def revoke_grant(grant_id: str, body: RevokeIn, p: Principal = Depends(principal)):
+        return cp.revoke_grant(p, grant_id, body.reason)
+
+    @app.get("/v1/grants", tags=["grants"])
+    def grants(p: Principal = Depends(principal)):
+        return cp.grants(p)
+
+    # ---------------------------------------------------------------- regulators
+    @app.post("/v1/disclosure/query", tags=["regulators"])
+    def query(body: QueryIn, p: Principal = Depends(principal)):
+        return cp.query(p, body.grant_id, record_types=body.record_types, occurred_from=body.occurred_from,
+                        occurred_to=body.occurred_to, where=body.where, limit=body.limit)
+
+    @app.get("/v1/records/{record_id}/trace", tags=["regulators"])
+    def trace(record_id: str, grant_id: str, depth: int = Query(2, ge=0, le=4), p: Principal = Depends(principal)):
+        return cp.trace(p, grant_id, record_id, depth)
+
+    @app.get("/v1/operations/{operation_id}/compliance", tags=["compliance"])
+    def compliance(operation_id: str, grant_id: str | None = None, framework: str | None = None,
+                   p: Principal = Depends(principal)):
+        if p.kind == "regulator" and grant_id and cp.grant(grant_id)["operation_id"] != operation_id:
+            raise CPError(400, "grant does not cover this operation")
+        return cp.compliance(p, operation_id, grant_id=grant_id, framework=framework)
+
+    @app.post("/v1/audits", tags=["audits"])
+    def audit(body: AuditIn, p: Principal = Depends(principal)):
+        return cp.audit(p, body.grant_id, nonce=body.nonce, sample_size=body.sample_size, record_type=body.record_type)
+
+    @app.get("/v1/audits", tags=["audits"])
+    def audits(p: Principal = Depends(principal)):
+        return cp.audits(p)
+
+    @app.get("/v1/audits/{audit_id}", tags=["audits"])
+    def get_audit(audit_id: str, p: Principal = Depends(principal)):
+        return cp.get_audit(p, audit_id)
+
+    @app.get("/v1/audits/{audit_id}/verify", tags=["audits"])
+    def verify_audit(audit_id: str, p: Principal = Depends(principal)):
+        rep = cp.get_audit(p, audit_id)
+        ok, problems = cp.verify_audit(rep, cp.public_key(rep["key_id"]))
+        return {"audit_id": audit_id, "valid": ok, "problems": problems}
+
+    # ---------------------------------------------------------------- transparency
+    @app.get("/v1/access-log", tags=["transparency"])
+    def access_log(limit: int = Query(200, ge=1, le=1000), p: Principal = Depends(principal)):
+        return cp.access_log(p, limit)
+
+    @app.get("/v1/access-log/verify", tags=["transparency"])
+    def access_log_verify(expect: list[str] = Query(default=[], max_length=100), _: Principal = Depends(principal)):
+        return cp.verify_access_log(expect)
+
+    @app.get("/console", response_class=HTMLResponse, include_in_schema=False)
+    def console():
+        return (STATIC / "console.html").read_text()
+
+    return app

@@ -1,0 +1,192 @@
+# Regulatory mapping for the control plane (src/aiqf/controlplane/mapping.py).
+#
+# Three layers, each referring to the one above it:
+#   record_types   what an operator submits, and which fields each type carries
+#   pathway_rules  structural rules over the signed decision pathway (the `refs` links between records)
+#   requirements   regulatory obligations -> the evidence types, pathway rules and integrity checks that support them
+#
+# These are illustrative engineering interpretations of the cited provisions, not legal or compliance advice.
+# A requirement is reported "met" only on evidence; the mapping never asserts compliance by itself.
+
+[record_types.policy_version]
+title = "Approved policy version (locked policy hash)"
+fields = ["policy_sha256", "locked_by", "locked_at", "policy_files"]
+
+[record_types.model_certificate]
+title = "Signed model certificate (artifact hash, release gate, fairness, validity)"
+fields = ["certificate_id", "model_version", "artifact_sha256", "gate_passed", "fairness_passed", "valid_from", "valid_until"]
+
+[record_types.decision_receipt]
+title = "Execution-time decision receipt from the T=0 gate"
+fields = ["receipt_id", "action", "outcome", "subject", "score", "decision", "human_review_required", "model_version",
+          "certificate_id", "policy_sha256", "actor", "input_sha256", "gate_checks", "receipt_hash", "receipt_signature"]
+personal_data = ["subject", "input_sha256"]
+
+[record_types.human_oversight]
+title = "Human review of a decision (approval / rejection with rationale)"
+fields = ["approval_id", "reviewer", "decision", "rationale", "decided_at"]
+personal_data = ["reviewer", "rationale"]
+
+[record_types.monitoring_report]
+title = "Post-deployment monitoring result (drift, performance, fairness)"
+fields = ["metric", "value", "threshold", "status", "period"]
+
+[record_types.incident_report]
+title = "Incident or malfunction report"
+fields = ["incident_id", "severity", "detected_at", "reported_at", "description", "notified_authority"]
+
+[record_types.operational_log]
+title = "Operational event log entry"
+fields = ["event", "detail", "component"]
+
+# ---------------------------------------------------------------------------------------------- pathway rules
+# applies_to: record_type, optionally a field condition. requires: a linked record of ref_type, found through the
+# signed refs either "outbound" (this record cites it) or "inbound" (it cites this record).
+[[pathway_rules]]
+id = "PW-1"
+title = "Every decision cites the certified model it executed under"
+applies_to = { record_type = "decision_receipt" }
+requires = { ref_type = "model_certificate", direction = "outbound" }
+
+[[pathway_rules]]
+id = "PW-2"
+title = "Every decision cites the locked policy version in force"
+applies_to = { record_type = "decision_receipt" }
+requires = { ref_type = "policy_version", direction = "outbound" }
+
+[[pathway_rules]]
+id = "PW-3"
+title = "Decisions routed to human review carry a recorded human decision"
+applies_to = { record_type = "decision_receipt", field = "human_review_required", equals = true }
+requires = { ref_type = "human_oversight", direction = "inbound" }
+
+[[pathway_rules]]
+id = "PW-4"
+title = "Serious incidents are reported to an authority within 15 days"
+applies_to = { record_type = "incident_report", field = "severity", equals = "serious" }
+requires = { within_days = 15, from_field = "detected_at", to_field = "reported_at" }
+
+# ---------------------------------------------------------------------------------------------- frameworks
+[frameworks.eu_ai_act]
+title = "EU AI Act (Regulation (EU) 2024/1689)"
+
+[frameworks.iso_iec_42001]
+title = "ISO/IEC 42001:2023 AI management system"
+
+[frameworks.nist_ai_rmf]
+title = "NIST AI Risk Management Framework 1.0"
+
+[frameworks.sr_11_7]
+title = "Federal Reserve SR 11-7 model risk management"
+
+# ---------------------------------------------------------------------------------------------- requirements
+# evidence: record types that must exist in the period. rules: pathway rules that must hold on every applicable
+# record. checks: integrity checks on the operation (chain_integrity, anchored).
+[[requirements]]
+id = "EUAI-9"
+framework = "eu_ai_act"
+ref = "Art. 9"
+title = "Risk management system across the lifecycle"
+evidence = ["monitoring_report", "policy_version"]
+
+[[requirements]]
+id = "EUAI-12"
+framework = "eu_ai_act"
+ref = "Art. 12"
+title = "Automatic recording of events (logs) over the system's lifetime"
+evidence = ["decision_receipt", "operational_log"]
+checks = ["chain_integrity", "anchored"]
+
+[[requirements]]
+id = "EUAI-14"
+framework = "eu_ai_act"
+ref = "Art. 14"
+title = "Human oversight is effective and recorded"
+evidence = ["decision_receipt", "human_oversight"]
+rules = ["PW-3"]
+
+[[requirements]]
+id = "EUAI-15"
+framework = "eu_ai_act"
+ref = "Art. 15"
+title = "Accuracy, robustness and cybersecurity are declared and maintained"
+evidence = ["model_certificate", "monitoring_report"]
+rules = ["PW-1"]
+
+[[requirements]]
+id = "EUAI-26"
+framework = "eu_ai_act"
+ref = "Art. 26(5)-(6)"
+title = "Deployer monitors operation and keeps automatically generated logs"
+evidence = ["decision_receipt", "monitoring_report"]
+checks = ["chain_integrity"]
+
+[[requirements]]
+id = "EUAI-73"
+framework = "eu_ai_act"
+ref = "Art. 73"
+title = "Serious incidents are reported to market surveillance authorities"
+evidence = ["incident_report"]
+rules = ["PW-4"]
+
+[[requirements]]
+id = "ISO-8.4"
+framework = "iso_iec_42001"
+ref = "Clause 8.4 / A.6.2.8"
+title = "AI system operation is controlled and event logs are recorded"
+evidence = ["decision_receipt", "policy_version"]
+rules = ["PW-1", "PW-2"]
+checks = ["chain_integrity"]
+
+[[requirements]]
+id = "ISO-9.1"
+framework = "iso_iec_42001"
+ref = "Clause 9.1"
+title = "Monitoring, measurement, analysis and evaluation"
+evidence = ["monitoring_report"]
+
+[[requirements]]
+id = "ISO-10.2"
+framework = "iso_iec_42001"
+ref = "Clause 10.2"
+title = "Nonconformity and corrective action"
+evidence = ["incident_report"]
+rules = ["PW-4"]
+
+[[requirements]]
+id = "NIST-GOV-1.4"
+framework = "nist_ai_rmf"
+ref = "GOVERN 1.4"
+title = "Risk management is established through transparent policies and controls"
+evidence = ["policy_version"]
+rules = ["PW-2"]
+
+[[requirements]]
+id = "NIST-MEAS-2.4"
+framework = "nist_ai_rmf"
+ref = "MEASURE 2.4"
+title = "Functionality and behaviour are monitored in production"
+evidence = ["monitoring_report", "decision_receipt"]
+
+[[requirements]]
+id = "NIST-MAN-2.4"
+framework = "nist_ai_rmf"
+ref = "MANAGE 2.4"
+title = "Mechanisms exist to supersede, disengage or deactivate AI systems, with human decisions recorded"
+evidence = ["human_oversight"]
+rules = ["PW-3"]
+
+[[requirements]]
+id = "SR117-VAL"
+framework = "sr_11_7"
+ref = "Section V (validation)"
+title = "Models in use are validated, with an effective challenge before use"
+evidence = ["model_certificate"]
+rules = ["PW-1"]
+
+[[requirements]]
+id = "SR117-MON"
+framework = "sr_11_7"
+ref = "Section V (ongoing monitoring)"
+title = "Ongoing monitoring and outcomes analysis"
+evidence = ["monitoring_report"]

@@ -75,6 +75,17 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--actor")
     k.add_argument("--role")
     k.add_argument("--expires", help="YYYY-MM-DD")
+    cpp = sub.add_parser("cp", help="regulatory control plane: init, demo estate, serve, admin credentials")
+    cpp.add_argument("action", choices=["init", "demo", "serve", "credential"])
+    cpp.add_argument("--db", default=str(ROOT / "artifacts" / "controlplane.db"))
+    cpp.add_argument("--key", default=str(ROOT / "secrets" / "controlplane" / "controlplane_ed25519.pem"))
+    cpp.add_argument("--out", default=str(ROOT / "secrets" / "controlplane" / "demo_credentials.json"))
+    cpp.add_argument("--receipts-db", help="demo: also bridge this governed-API receipt store into the control plane")
+    cpp.add_argument("--org", help="credential: organisation")
+    cpp.add_argument("--role", help="credential: role")
+    cpp.add_argument("--actor", help="credential: person or service")
+    cpp.add_argument("--port", type=int, default=8100)
+    cpp.add_argument("--host", default="127.0.0.1")
     a = ap.parse_args(argv)
     data, models, reports, ledger_path = Path(a.data), Path(a.models), Path(a.reports), Path(a.ledger)
 
@@ -306,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"created {entry['key_id']} for {a.actor} ({a.role}). Store this key now; it is not saved anywhere:")
         print(key)
         return 0
+    if a.cmd == "cp":
+        return _controlplane(a)
     if a.cmd == "serve":
         import os
 
@@ -319,6 +332,51 @@ def main(argv: list[str] | None = None) -> int:
         uvicorn.run("aiqf.api.app:create_app", factory=True, host=a.host, port=a.port)
         return 0
     return 1
+
+
+def _controlplane(a) -> int:
+    import os
+
+    from aiqf.control.signing import FileSigner, Signer
+    from aiqf.controlplane.service import CONTROL_PLANE_ORG, ControlPlane
+
+    key = Path(a.key)
+    if a.action == "init":
+        Signer.load(key, create=True)
+        cp = ControlPlane(a.db, FileSigner(key))
+        api_key, entry = cp.issue_credential(None, CONTROL_PLANE_ORG, "cp_admin", "cp.admin")
+        print(json.dumps(entry | {"api_key": api_key, "note": "shown once; only its hash is stored"}, indent=2))
+        print(f"control-plane key id {cp.signer.key_id}; database {a.db}")
+        return 0
+    if not key.exists():
+        print(f"no control-plane key at {key}: run `aiqf cp init` first", file=sys.stderr)
+        return 2
+    if a.action == "demo":
+        from aiqf.controlplane.demo import seed, write_credentials
+
+        if Path(a.db).exists():
+            print(f"{a.db} already exists; the demo seeds a fresh control plane (pass --db elsewhere)", file=sys.stderr)
+            return 2
+        res = seed(ControlPlane(a.db, FileSigner(key)), receipts_db=a.receipts_db)
+        path = write_credentials(res, Path(a.out))
+        print(f"demo estate seeded in {a.db}: operations {res['operations']}, grants {res['grants']}")
+        if res.get("platform_sync"):
+            print(f"bridged governed-API receipts: {res['platform_sync']}")
+        print(f"credentials (plaintext, shown once) and operator keys: {path}  (mode 600)")
+        print(f"next: aiqf cp serve --db {a.db}   then open http://127.0.0.1:{a.port}/console")
+        return 0
+    if a.action == "credential":
+        if not (a.org and a.role and a.actor):
+            print("credential needs --org, --role and --actor", file=sys.stderr)
+            return 2
+        api_key, entry = ControlPlane(a.db, FileSigner(key)).issue_credential(None, a.org, a.role, a.actor)
+        print(json.dumps(entry | {"api_key": api_key}, indent=2))
+        return 0
+    import uvicorn
+
+    os.environ["AIQF_CP_DB"], os.environ["AIQF_CP_KEY"] = a.db, str(key)
+    uvicorn.run("aiqf.controlplane.api:create_controlplane_app", factory=True, host=a.host, port=a.port)
+    return 0
 
 
 if __name__ == "__main__":
