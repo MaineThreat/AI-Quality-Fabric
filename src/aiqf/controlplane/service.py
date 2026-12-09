@@ -36,7 +36,7 @@ CONTROL_PLANE_ORG = "control-plane"
 ROLES = {
     "cp_admin": ("control_plane", {"participants.manage", "registry.read"}),
     "operator_admin": ("operator", {"registry.read", "operations.manage", "records.submit", "grants.manage",
-                                    "access_log.read", "compliance.read"}),
+                                    "access_log.read", "compliance.read", "certification.manage"}),
     "operator_agent": ("operator", {"registry.read", "records.submit"}),
     "regulator": ("regulator", {"registry.read", "disclosure.query", "audits.run", "access_log.read",
                                 "compliance.read"}),
@@ -81,9 +81,24 @@ CREATE TABLE IF NOT EXISTS audits (
   opened_at TEXT NOT NULL, report TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit_filings (
   audit_id TEXT PRIMARY KEY, filed_at TEXT NOT NULL, filing TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS access_commitments (
+  commitment_id TEXT PRIMARY KEY, operator_org TEXT NOT NULL, operation_id TEXT NOT NULL, statement TEXT NOT NULL,
+  statement_hash TEXT NOT NULL, signature TEXT NOT NULL, key_id TEXT NOT NULL, registered_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS commitment_withdrawals (
+  commitment_id TEXT PRIMARY KEY, withdrawn_at TEXT NOT NULL, reason TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS compliance_attestations (
+  attestation_id TEXT PRIMARY KEY, regulator_org TEXT NOT NULL, operation_id TEXT NOT NULL, grant_id TEXT NOT NULL,
+  filed_at TEXT NOT NULL, attestation TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS certificates (
+  certificate_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, operator_org TEXT NOT NULL, issued_at TEXT NOT NULL,
+  certificate TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS certificate_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, certificate_id TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL,
+  reasons TEXT NOT NULL, by TEXT NOT NULL);
 """
 APPEND_ONLY = ("records", "record_refs", "vault", "grants", "grant_revocations", "access_log", "audits",
-               "audit_filings")
+               "audit_filings", "access_commitments", "commitment_withdrawals", "compliance_attestations",
+               "certificates", "certificate_events")
 CUSTODY = ("control_plane", "operator")
 TOKEN_TTL = timedelta(minutes=10)
 
@@ -488,6 +503,7 @@ class ControlPlane:
                 raise CPError(409, "grant already revoked")
             self.db.execute("INSERT INTO grant_revocations VALUES (?,?,?,?)", (grant_id, _now(), p.actor, reason))
         self._log(p, "grant.revoked", "released", operator_org=p.org_id, detail={"grant_id": grant_id, "reason": reason})
+        self._certification_changed(g["operation_id"])
         return self.grant(grant_id)
 
     def grant(self, grant_id: str) -> dict:
@@ -870,6 +886,7 @@ class ControlPlane:
         self._log(p, "audit", "released", operator_org=g["operator_org"], detail={
             "grant_id": grant_id, "audit_id": audit_id, "sample": chosen, "findings": len(findings),
             "report_hash": signed_report["statement_hash"], "custody": custody})
+        self._certification_changed(g["operation_id"])
         return signed_report | {"samples": samples}
 
     def file_audit(self, p: Principal, audit_id: str, findings: dict, fulfilment: dict) -> dict:
@@ -922,6 +939,7 @@ class ControlPlane:
         self._log(p, "audit.filed", "released", operator_org=st["operator_org"], detail={
             "audit_id": audit_id, "findings": len(all_findings), "withheld_by_operator": withheld,
             "closure_hash": closure["statement_hash"]})
+        self._certification_changed(st["operation_id"])
         return filing
 
     def get_audit(self, p: Principal, audit_id: str) -> dict:
@@ -955,6 +973,12 @@ class ControlPlane:
         if expect != rep["sample"]:
             problems.append("sample is not the one the seed determines")
         return not problems, problems
+
+    def _certification_changed(self, operation_id: str) -> None:
+        """Re-evaluate the operation's current certificates after an event certification depends on."""
+        from aiqf.controlplane import certification
+
+        certification.recheck(self, operation_id)
 
     # ------------------------------------------------------------------ access transparency log
     def _log(self, p: Principal, action: str, outcome: str, *, operator_org: str | None = None,

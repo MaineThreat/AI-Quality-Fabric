@@ -14,6 +14,9 @@ the participant registry). It never trusts what it receives:
 
 from __future__ import annotations
 
+import uuid
+from datetime import UTC, datetime, timedelta
+
 from aiqf.controlplane import assessment, mapping, proofs
 from aiqf.controlplane.connector import ConnectorError, HttpTransport
 from aiqf.controlplane.service import load_pem
@@ -159,8 +162,53 @@ class RegulatorClient:
         res = assessment.assess(self.map, records, cp_view["frameworks"], scope=scope, disclosed_only=True,
                                 checks={"chain_integrity": integrity["valid"],
                                         "anchored": integrity["valid"] and integrity["records"] > 0})
-        return cp_view | res | {"view": "regulator_client", "disclosure_problems": problems,
+        return cp_view | res | {"view": "regulator_client", "verified_records": len(records),
+                                "disclosure_problems": problems,
                                 "not_disclosed_by_operator": missing}
+
+    def attest_compliance(self, grant_id: str) -> dict:
+        """Assess the operation from verified disclosures and file a signed compliance attestation. In operator
+        custody this is what lets content-dependent requirements count as verified for certification."""
+        res = self.compliance(grant_id)
+        integrity = res["integrity"]
+        statement = {"format": "aiqf-regulator-compliance-attestation/1",
+                     "attestation_id": f"att-{uuid.uuid4().hex[:16]}", "regulator_org": self.org_id(),
+                     "operation_id": res["operation_id"], "grant_id": grant_id,
+                     "assessed_at": datetime.now(UTC).isoformat(timespec="milliseconds"),
+                     "evidence_seq": integrity["records"], "evidence_head": integrity["head"],
+                     "verified_records": res.get("verified_records", 0),
+                     "disclosure_problems": len(res.get("disclosure_problems", [])),
+                     "not_disclosed_by_operator": len(res.get("not_disclosed_by_operator", [])),
+                     "requirements": [{"id": r["id"], "framework": r["framework"], "status": r["status"]}
+                                      for r in res["requirements"]]}
+        filed = self._call("POST", "/v1/attestations", {"attestation": proofs.signed(statement, self.signer)})
+        return filed | {"assessment": res}
+
+    def org_id(self) -> str:
+        return self._call("GET", "/v1/whoami")["org_id"]
+
+    def certificates(self) -> list[dict]:
+        return self._call("GET", "/v1/certificates")
+
+    def verify_certificate(self, certificate_id: str, max_age: timedelta = timedelta(minutes=10)) -> dict:
+        """Fetch a certificate and its status from the public endpoint and check both against the control plane's
+        key: signatures, that the status is about this certificate, and that it is fresh."""
+        doc = self._call("GET", f"/v1/public/certificates/{certificate_id}", headers={})
+        cert, st = doc["certificate"], doc["status"]
+        problems = []
+        if not proofs.verify_signed(cert, self.cp_public):
+            problems.append("certificate signature invalid")
+        if not proofs.verify_signed(st, self.cp_public):
+            problems.append("status signature invalid")
+        if st["statement"]["certificate_hash"] != cert["statement_hash"] or \
+                st["statement"]["certificate_id"] != certificate_id:
+            problems.append("status is not about this certificate")
+        if datetime.now(UTC) - datetime.fromisoformat(st["statement"]["checked_at"]) > max_age:
+            problems.append("status is stale")
+        return {"certificate_id": certificate_id, "valid": not problems, "problems": problems,
+                "status": st["statement"]["status"], "reasons": st["statement"]["reasons"],
+                "frameworks": {f["framework"]: f["level"] for f in cert["statement"]["frameworks"]},
+                "certificate": cert["statement"]}
 
     def audit(self, grant_id: str, nonce: str, sample_size: int = 10, record_type: str = "decision_receipt") -> dict:
         """Run an unannounced audit. Operator custody: redeem the audit token, evaluate the sample on verified

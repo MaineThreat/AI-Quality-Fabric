@@ -7,6 +7,10 @@
                       POST /v1/audits/{id}/findings (operator-hosted audits: signed findings + operator fulfilment)
     Both              GET  /v1/grants · GET /v1/operations/{id}/compliance · GET /v1/audits[/{id}] · GET /v1/access-log
     Administration    POST /v1/participants · POST /v1/participants/{org}/credentials
+    Certification     POST /v1/operations/{id}/commitments[/withdraw] · GET /v1/operations/{id}/certification
+                      POST /v1/operations/{id}/certificate · POST /v1/attestations (regulators)
+                      GET  /v1/certificates · POST /v1/certificates/{id}/revoke
+    Public            GET  /v1/public/certificates/{id}[/badge.svg] · GET /v1/public/keys   (no credential)
     Verification      GET  /v1/control-plane/public-key · GET /v1/access-log/verify · GET /v1/operations/{id}/verify
 
 Every regulator action is authorised by one named grant and written to the signed access log, released or refused.
@@ -18,10 +22,11 @@ import os
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from aiqf.control.signing import FileSigner
+from aiqf.controlplane import certification
 from aiqf.controlplane.service import ControlPlane, CPError, Principal
 from aiqf.scenarios import ROOT
 
@@ -76,6 +81,16 @@ class GrantIn(BaseModel):
 
 class RevokeIn(BaseModel):
     reason: str = Field(..., min_length=10, max_length=2000)
+
+
+class CommitmentIn(BaseModel):
+    statement: dict
+    operator_signature: str = Field(..., max_length=200)
+    operator_key_id: str = Field(..., max_length=64)
+
+
+class AttestationIn(BaseModel):
+    attestation: dict
 
 
 class QueryIn(BaseModel):
@@ -240,6 +255,51 @@ def create_controlplane_app(db_path: str | None = None, signer=None) -> FastAPI:
         rep = cp.get_audit(p, audit_id)
         ok, problems = cp.verify_audit(rep, cp.public_key(rep["key_id"]))
         return {"audit_id": audit_id, "valid": ok, "problems": problems}
+
+    # ---------------------------------------------------------------- certification
+    @app.post("/v1/operations/{operation_id}/commitments", tags=["certification"])
+    def commit(operation_id: str, body: CommitmentIn, p: Principal = Depends(principal)):
+        if body.statement.get("operation_id") != operation_id:
+            raise CPError(400, "commitment is for another operation")
+        return certification.register_commitment(cp, p, body.statement, body.operator_signature,
+                                                 body.operator_key_id)
+
+    @app.post("/v1/operations/{operation_id}/commitments/withdraw", tags=["certification"])
+    def withdraw(operation_id: str, body: RevokeIn, p: Principal = Depends(principal)):
+        return certification.withdraw_commitment(cp, p, operation_id, body.reason)
+
+    @app.get("/v1/operations/{operation_id}/certification", tags=["certification"])
+    def evaluation(operation_id: str, p: Principal = Depends(principal)):
+        return certification.evaluation(cp, p, operation_id)
+
+    @app.post("/v1/operations/{operation_id}/certificate", tags=["certification"])
+    def issue(operation_id: str, p: Principal = Depends(principal)):
+        return certification.issue(cp, p, operation_id)
+
+    @app.post("/v1/attestations", tags=["certification"])
+    def attest(body: AttestationIn, p: Principal = Depends(principal)):
+        return certification.file_attestation(cp, p, body.attestation)
+
+    @app.get("/v1/certificates", tags=["certification"])
+    def certificates(include_superseded: bool = False, p: Principal = Depends(principal)):
+        return certification.certificates(cp, p, current_only=not include_superseded)
+
+    @app.post("/v1/certificates/{certificate_id}/revoke", tags=["certification"])
+    def revoke_certificate(certificate_id: str, body: RevokeIn, p: Principal = Depends(principal)):
+        return certification.revoke(cp, p, certificate_id, body.reason)
+
+    @app.get("/v1/public/certificates/{certificate_id}", tags=["public"])
+    def public_certificate(certificate_id: str):
+        return certification.public(cp, certificate_id)
+
+    @app.get("/v1/public/certificates/{certificate_id}/badge.svg", tags=["public"])
+    def badge(certificate_id: str):
+        return Response(certification.badge_svg(cp, certificate_id), media_type="image/svg+xml",
+                        headers={"Cache-Control": "no-cache"})
+
+    @app.get("/v1/public/keys", tags=["public"])
+    def public_keys():
+        return certification.public_keys(cp)
 
     # ---------------------------------------------------------------- transparency
     @app.get("/v1/access-log", tags=["transparency"])

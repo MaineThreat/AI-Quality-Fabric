@@ -86,6 +86,7 @@ The control plane takes the evidence across the organisational boundary. Compani
 | Decision pathway traceability | signed `refs`: decision → certificate, policy; ← human review, incident | `test_trace_shows_the_signed_pathway_and_withholds_out_of_scope_content` |
 | Regulatory mapping and compliance alignment | [`config/regulatory_map.toml`](config/regulatory_map.toml): 47 frameworks, 106 requirements, 43 pathway rules and 10 industry profiles. Covers AI, healthcare, medical devices, finance, manufacturing, pharma, automotive, logistics and robotics, energy, and employment | `test_compliance_finds_exactly_the_planted_gaps_in_both_views`, `test_regulatory_map_covers_the_regulated_industries`, `test_rule_kinds_across_regimes` |
 | Operator-hosted mode: companies keep their data, the control plane holds only seals | evidence node on operator premises; single-use, key-bound disclosure tokens; node-signed fulfilment; regulator-signed findings | `test_control_plane_holds_no_content_of_a_hosted_operation`, `test_tokens_are_bound_single_use_and_bounded_by_the_signed_grant`, `test_node_cannot_substitute_content`, `test_operator_withholding_a_sampled_record_is_itself_a_finding` |
+| Platform certification (QAAPI Certified): Live-Audit Ready / Verified Compliant per framework, signed, continuously re-evaluated, publicly verifiable | operator-signed access commitment; `POST /v1/operations/{id}/certificate`; `GET /v1/public/certificates/{id}`; regulator compliance attestations for operator custody; `scripts/verify_certificate.py` | `test_certificates_certify_exactly_what_the_evidence_supports`, `test_revoking_the_regulators_grant_suspends_and_a_new_grant_reinstates`, `test_operator_withholding_from_an_audit_suspends_its_certificate`, `test_hosted_operation_becomes_verified_compliant_only_on_a_regulators_attestation`, `test_standalone_verifier` |
 | What a grant lets a regulator assess | `GET /v1/grants/{id}/coverage` | `test_grant_coverage_tells_both_parties_what_a_grant_lets_the_regulator_assess` |
 | Unannounced random audits | sample fixed by the regulator's nonce plus a deterministic signature over the frozen population; re-derivable | `test_random_audit_is_unannounced_reproducible_and_finds_planted_gaps` |
 | Real T=0 receipts connected | `OperatorConnector.sync_receipts` | `test_real_t0_receipts_flow_into_the_control_plane_with_their_pathway` |
@@ -95,6 +96,8 @@ aiqf cp init --db artifacts/cp.db && rm artifacts/cp.db && aiqf cp demo --db art
 aiqf cp serve --db artifacts/cp.db     # console: http://127.0.0.1:8100/console
 aiqf node serve                        # the hosted operator's evidence node (content stays here)
 aiqf regulator audit                   # unannounced audit of the hosted operation, verified client-side
+aiqf regulator attest && aiqf operator certify   # regulator-verified compliance, then re-certification
+python scripts/verify_certificate.py cert.json --control-plane-key cp.pem
 ```
 
 Design, protocol, trust model and limitations: [docs/controlplane/architecture.md](docs/controlplane/architecture.md).

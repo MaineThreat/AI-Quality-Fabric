@@ -188,6 +188,69 @@ The browser console holds no signing key. For hosted operations, it shows seals,
 
 ![Hosted audit awaiting disclosure from the operator's node](../img/controlplane/06-hosted-audit.png)
 
+## Platform certification (QAAPI Certified)
+
+An operator that connects an operation and opens it to regulators receives a **certificate** (`src/aiqf/controlplane/certification.py`). It tells regulators, and anyone else, that the operation can be queried live, with selective disclosure and without notice, and how far its compliance has been verified. The program name is configurable (`AIQF_CP_PROGRAM`); it defaults to *QAAPI Certified*.
+
+**Levels, per framework**
+
+| Level | Meaning | How the platform establishes it |
+|---|---|---|
+| **Live-Audit Ready** | Regulators named in the certificate can query, trace and audit this framework's evidence live, with selective disclosure, without notice | the operation-wide criteria below hold, **and** an active grant to a registered regulator permits unannounced audits and covers every requirement of the framework (grant coverage) |
+| **Verified Compliant** | As above, and every requirement of the framework is met on the evidence | *control-plane custody*: the control plane's assessment of the full evidence; *operator custody*: a regulator's signed compliance attestation from verified disclosures (the control plane never saw the content). In both cases: no adverse audit finding against the framework's rules in the last 90 days |
+
+**Operation-wide criteria** (all must hold):
+
+1. **Access commitment.** The operator has signed `aiqf-cp-access-commitment/1`: live query, selective disclosure, decision-pathway trace and unannounced audits all `true`, and evidence sealed within `evidence_latency_hours` (1 to 168) of the event.
+2. **Operator key.** The operator holds an uncompromised registered signing key.
+3. **Evidence integrity.** Every sealed record verifies: chain, operator signatures, control-plane countersignatures.
+4. **Live evidence.** Evidence has been recorded within the last 7 days.
+5. **Evidence latency.** Since the commitment, every record was sealed within the committed time of its event. This is checked from the control plane's signed ingest times.
+6. **Regulator access.** A registered regulator holds an active grant permitting live query and unannounced audits.
+7. **Audit cooperation.** No sampled record was withheld from a regulator's audit in the last 90 days.
+
+**Issuing.** `POST /v1/operations/{id}/certificate` (operator). The control plane evaluates the criteria (preview: `GET /v1/operations/{id}/certification`) and refuses with 422 if the operation is not certifiable. Otherwise it signs an `aiqf-cp-certificate/1` containing:
+
+- the operator, operation, industries, jurisdictions and custody;
+- each certified framework with its level, the regulators and grants it is auditable by, and the basis for *Verified Compliant*;
+- the frameworks not certified, and why;
+- the criteria, the commitment hash, and the evidence head it was issued against;
+- a one-year validity.
+
+A new certificate supersedes the previous one.
+
+**Continuous status.** A certificate is only as good as its current status. Every read re-evaluates the certificate's claims and returns a signed `aiqf-cp-certificate-status/1` bound to the certificate's hash. The same re-evaluation runs automatically when a grant is revoked, an audit is opened or closed, or an attestation is filed. Possible statuses:
+
+| Status | When |
+|---|---|
+| `active` | every certified claim holds |
+| `suspended` | a criterion fails, or a framework has dropped below its certified level. For example: the regulator's grant was revoked, evidence went stale or was sealed late, a record was withheld from an audit, or an audit finding hit a *Verified Compliant* framework. It is reinstated automatically when the claims hold again |
+| `revoked` | revoked by the control plane, surrendered by the operator, or the operator withdrew its access commitment |
+| `superseded` | a newer certificate was issued |
+| `expired` | the validity period ended |
+
+The full status history is in the signed status, and commitments, attestations, certificates and status events are append-only.
+
+**Operator custody: verification by the regulator.** For a hosted operation the control plane can certify *Live-Audit Ready* on its own, but not *Verified Compliant*, because it never sees the content. A regulator runs `RegulatorClient.attest_compliance` (`aiqf regulator attest`), which assesses every requirement from verified disclosures, signs an `aiqf-regulator-compliance-attestation/1` and files it (`POST /v1/attestations`). The control plane accepts it only if all of the following hold:
+
+- it is signed by the regulator's registered key;
+- the regulator holds an active grant on the operation;
+- it is bound to a real sealed evidence head;
+- it was filed within a day of the assessment;
+- it does not claim *met* where the sealed structure shows otherwise.
+
+In the demo, the hospital is *Live-Audit Ready* on four frameworks until the health regulator attests. On re-certification it becomes *Verified Compliant* on HIPAA Security and ONC HTI-1, and stays *Live-Audit Ready* on HIPAA Breach Notification and the NIST AI RMF, where its two planted gaps are.
+
+**Public verification.** No credential is needed for:
+
+- `GET /v1/public/certificates/{id}`: the certificate and a fresh signed status;
+- `GET /v1/public/certificates/{id}/badge.svg`: a status badge for an operator's site or filings. It proves nothing by itself; the signed status behind it does;
+- `GET /v1/public/keys`: the control plane's keys.
+
+`scripts/verify_certificate.py` imports nothing from `aiqf`. It checks both signatures, that the status names this certificate and its hash, and that the status is fresh. Exit codes: 0 verified and active, 3 verified but not active, 1 forged, altered or mismatched. Regulators see the whole register at `GET /v1/certificates` and in the console's Certification tab.
+
+![Certification register and live evaluation (operator view)](../img/controlplane/11-certification-operator.png)
+
 ## Access transparency log
 
 Every regulator action and grant change is written as a hash-chained entry signed by the control plane, whether it was released or refused. Each entry records who acted, under which grant, and which records and fields were disclosed. Each party reads the entries that concern it. A regulator keeps the `access_receipt` returned with each answer. `GET /v1/access-log/verify?expect=<entry_hash>` shows that the entry is still in the log, which also catches truncation of the newest entries; a chain alone cannot detect that.
@@ -218,6 +281,11 @@ aiqf regulator audit                      # health regulator: unannounced audit 
 aiqf regulator query --where human_review_required=true
 aiqf regulator compliance                 # client-side assessment on verified disclosures
 aiqf node verify                          # operator: re-check its own chain locally
+aiqf regulator attest                     # health regulator: signed compliance attestation of the hosted operation
+aiqf operator preview | certify           # operator: certification evaluation; issue a new certificate
+aiqf operator commit --latency-hours 24   # operator: sign the access commitment (demo operators already have)
+aiqf regulator certificates | verify-certificate --certificate-id qac-...
+python scripts/verify_certificate.py cert.json --control-plane-key cp.pem
 python scripts/verify_disclosure.py response.json --participants participants.json --control-plane-key cp.pem
 ```
 
@@ -246,4 +314,5 @@ Tests assert that compliance (operator, regulator and regulator-client views) an
 - **Completeness:** the control plane proves that nothing submitted was changed, not that everything was submitted. Mitigations: decision receipts that the T=0 gate makes before acting, gap detection between receipt sequences, and reconciliation against operational volumes.
 - **Signed times are asserted by the signer.** There is no external timestamp authority or public transparency-log anchoring yet.
 - **Infrastructure is demo-grade:** a single SQLite node, API keys instead of mutual TLS/OIDC, no HSM/KMS, and no participant onboarding or verification workflow.
+- **A certificate is not a legal determination of compliance.** It states what the platform verified, on what basis and as of when. *Verified Compliant* is only as complete as the regulatory map's modelling of the framework, and in operator custody it rests on a regulator's attestation. An accredited third-party assessor role, distinct from supervisory regulators, would be a natural extension. Willingness to be audited is evidenced by the signed commitment, the grants and audit cooperation. The platform cannot compel an operator's node to answer, but it suspends the certificate when it does not.
 - **The regulatory mapping** consists of illustrative engineering interpretations, not legal advice. It is reviewable configuration, meant to be maintained by compliance and legal staff. Whether a grant satisfies a statutory access right is a legal question the platform records but does not decide.

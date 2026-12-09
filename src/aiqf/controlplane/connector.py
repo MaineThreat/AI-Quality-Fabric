@@ -162,6 +162,30 @@ class OperatorConnector:
             self.node.revoke_grant(grant_id)
         return self._call("POST", f"/v1/grants/{grant_id}/revoke", {"reason": reason})
 
+    # ------------------------------------------------------------------ certification
+    def commit_to_access(self, operation_id: str, evidence_latency_hours: int = 24,
+                         commitment_id: str | None = None) -> dict:
+        """Sign the standing commitment certification requires: live query, selective disclosure, decision-pathway
+        trace and unannounced audits, with evidence sealed within ``evidence_latency_hours`` of the event."""
+        statement = {"format": "aiqf-cp-access-commitment/1",
+                     "commitment_id": commitment_id or f"com-{uuid.uuid4().hex[:12]}", "operator_org": self.org_id,
+                     "operation_id": operation_id, "live_query": True, "selective_disclosure": True,
+                     "decision_pathway_trace": True, "unannounced_audits": True,
+                     "evidence_latency_hours": evidence_latency_hours, "made_at": _now()}
+        s = self.signer.current()
+        return self._call("POST", f"/v1/operations/{operation_id}/commitments", {
+            "statement": statement, "operator_signature": s.sign(bytes.fromhex(sha256(canonical(statement)))),
+            "operator_key_id": s.key_id})
+
+    def certification_preview(self, operation_id: str) -> dict:
+        return self._call("GET", f"/v1/operations/{operation_id}/certification")
+
+    def request_certificate(self, operation_id: str) -> dict:
+        cert = self._call("POST", f"/v1/operations/{operation_id}/certificate")
+        if self.cp_public is not None and not proofs.verify_signed(cert["certificate"], self.cp_public):
+            raise ConnectorError("certificate is not signed by the control plane")
+        return cert
+
     # ------------------------------------------------------------------ bridge from the T=0 receipt store
     def sync_receipts(self, store, operation_id: str, state: dict | None = None) -> dict:
         """Push the platform's decision receipts (oldest first) that were not pushed yet. ``state`` carries the

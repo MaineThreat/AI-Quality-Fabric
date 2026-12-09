@@ -23,6 +23,7 @@ table { border-collapse: collapse; width: 100%; } th, td { text-align:left; padd
 th { font-size: 12px; color: var(--ink-2); font-weight: 600; }
 .badge { display:inline-block; font-size:12px; font-weight:600; border-radius:999px; padding:1px 9px; white-space: nowrap; }
 .ok { color: var(--good); background: var(--good-bg); } .no { color: var(--bad); background: var(--bad-bg); } .warn { color: var(--warn); background: var(--warn-bg); }
+.info { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .neutral { color: var(--ink-2); background: color-mix(in srgb, var(--ink-2) 12%, transparent); }
 .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; word-break: break-all; }
 .muted { color: var(--ink-2); }
@@ -56,6 +57,7 @@ tr.pick { cursor: pointer; } tr.pick:hover { background: color-mix(in srgb, var(
     </div>
     <nav id="tabs">
       <button data-t="compliance" class="on">Compliance</button>
+      <button data-t="cert">Certification</button>
       <button data-t="audit" data-reg>Random audit</button>
       <button data-t="query" data-reg>Live query &amp; trace</button>
       <button data-t="registry">Registry</button>
@@ -83,6 +85,7 @@ tr.pick { cursor: pointer; } tr.pick:hover { background: color-mix(in srgb, var(
       </div>
       <div class="grid"><div class="card" id="qout"><p class="muted">No query yet.</p></div><div class="card" id="trace"><p class="muted">Select a record to trace its decision pathway.</p></div></div>
     </section>
+    <section id="t-cert" class="hidden"></section>
     <section id="t-registry" class="hidden"></section>
     <section id="t-map" class="hidden"></section>
     <section id="t-log" class="hidden"></section>
@@ -91,7 +94,7 @@ tr.pick { cursor: pointer; } tr.pick:hover { background: color-mix(in srgb, var(
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const STATUS = { met: "ok", pass: "ok", no_findings: "ok", released: "ok", not_met: "no", fail: "no", findings: "no", refused: "no", partial: "warn", indeterminate: "warn", not_disclosed: "neutral", not_in_grant: "neutral", not_applicable: "neutral", attested: "warn", verified: "ok", pending_disclosure: "warn", awaiting_disclosure: "warn", covered: "ok", not_covered: "no", sealed: "neutral", operator: "warn", control_plane: "neutral" };
+const STATUS = { met: "ok", pass: "ok", no_findings: "ok", released: "ok", not_met: "no", fail: "no", findings: "no", refused: "no", partial: "warn", indeterminate: "warn", not_disclosed: "neutral", not_in_grant: "neutral", not_applicable: "neutral", attested: "warn", verified: "ok", pending_disclosure: "warn", awaiting_disclosure: "warn", covered: "ok", not_covered: "no", sealed: "neutral", operator: "warn", control_plane: "neutral", active: "ok", suspended: "warn", revoked: "no", expired: "no", superseded: "neutral", compliant: "ok", audit_ready: "info", passed: "ok", failed: "no" };
 const badge = (s) => `<span class="badge ${STATUS[s] || "neutral"}">${esc(String(s).replaceAll("_", " "))}</span>`;
 let me = null, grants = [], mapping = null;
 async function api(path, body) {
@@ -107,7 +110,7 @@ const grant = () => grants.find((g) => g.grant_id === $("grant").value);
 function tab(t) {
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.t === t));
   document.querySelectorAll("section").forEach((s) => s.classList.toggle("hidden", s.id !== `t-${t}`));
-  ({ compliance: loadCompliance, registry: loadRegistry, log: loadLog, map: loadMap })[t]?.();
+  ({ compliance: loadCompliance, cert: loadCert, registry: loadRegistry, log: loadLog, map: loadMap })[t]?.();
 }
 $("connect").onclick = guard(async () => {
   me = await api("/v1/whoami");
@@ -201,6 +204,27 @@ const loadRegistry = guard(async () => {
   const ops = await api("/v1/registry/operations");
   $("t-registry").innerHTML = `<div class="card"><h2>Connected autonomous operations</h2><table><thead><tr><th>Operation</th><th>Operator</th><th>Industries</th><th>Custody</th><th>Autonomy</th><th>Frameworks</th><th>Records</th><th>Head</th></tr></thead><tbody>
     ${ops.map((o) => `<tr><td><b>${esc(o.operation_id)}</b><br><span class="muted">${esc(o.name)}</span></td><td>${esc(o.operator_name)}</td><td>${(o.industries || [o.sector]).map((i) => esc(mapping.industries[i]?.title || i)).join(", ")}</td><td>${badge(o.custody || "control_plane")}${o.custody === "operator" ? `<br><span class="muted">seals only</span>` : ""}</td><td>${esc(o.autonomy_level)}</td><td>${o.frameworks.map(esc).join(", ")}</td><td>${o.records}</td><td class="mono">${esc(o.head.slice(0, 16))}…</td></tr>`).join("")}</tbody></table></div>`;
+});
+const LEVEL = { compliant: "Verified Compliant", audit_ready: "Live-Audit Ready" };
+const loadCert = guard(async () => {
+  const reg = me.kind === "regulator";
+  const op = reg ? grant()?.operation_id : $("op").value;
+  const [register, ev] = await Promise.all([api("/v1/certificates"), op && me.kind !== "control_plane" ? api(`/v1/operations/${encodeURIComponent(op)}/certification`) : null]);
+  $("t-cert").innerHTML = `<div class="card"><h2>Certification register</h2>
+    <p class="muted">Operators on this register have signed a standing commitment to live query, selective disclosure, decision-pathway trace and unannounced audits. Per framework: <b>Live-Audit Ready</b>, regulators named can verify it live and without notice; <b>Verified Compliant</b>, every requirement is also met on the evidence, verified by a party that saw the content. Each status below was re-evaluated and signed just now.</p>
+    <table><thead><tr><th>Operator / operation</th><th>Status</th><th>Frameworks</th><th>Custody</th><th>Issued</th><th>Badge</th></tr></thead><tbody>
+    ${register.map((c) => `<tr><td><b>${esc(c.operator_name)}</b><br>${esc(c.operation_name)}<br><span class="mono muted">${esc(c.certificate_id)}</span></td>
+      <td>${badge(c.status)}${c.reasons.length ? `<br><span class="muted">${c.reasons.map(esc).join("<br>")}</span>` : ""}</td>
+      <td>${c.frameworks.map((f) => `${badge(f.level)} ${esc(f.title)}`).join("<br>")}</td><td>${badge(c.custody)}</td>
+      <td style="white-space:nowrap">${esc(c.issued_at.slice(0, 10))}<br><span class="muted">until ${esc(c.valid_until.slice(0, 10))}</span></td>
+      <td><a href="/v1/public/certificates/${encodeURIComponent(c.certificate_id)}" target="_blank" rel="noopener"><img alt="certificate badge" src="/v1/public/certificates/${encodeURIComponent(c.certificate_id)}/badge.svg"></a></td></tr>`).join("") || `<tr><td colspan="6" class="muted">No certificates yet.</td></tr>`}</tbody></table></div>
+    ${ev ? `<div class="card"><h2>${esc(op)} — certification evaluation ${badge(ev.certifiable ? "passed" : "failed")}</h2>
+      <table><thead><tr><th>Criterion</th><th>Result</th><th>Detail</th></tr></thead><tbody>${ev.criteria.map((c) => `<tr><td>${esc(c.title)}</td><td>${badge(c.passed ? "passed" : "failed")}</td><td class="muted">${esc(c.detail)}</td></tr>`).join("")}</tbody></table>
+      <table style="margin-top:12px"><thead><tr><th>Framework</th><th>Level now</th><th>Auditable live by</th><th>Basis / why not higher</th></tr></thead><tbody>
+      ${ev.frameworks.map((f) => `<tr><td>${esc(f.title)}</td><td>${f.level ? badge(f.level) : badge("not_covered")}</td><td>${f.auditable_by.map((x) => esc(x.regulator_org)).join(", ") || "—"}</td><td class="muted">${esc(f.basis || "")}${f.reasons.map(esc).join("<br>")}</td></tr>`).join("")}</tbody></table>
+      ${me.kind === "operator" ? `<div class="bar" style="margin-top:12px"><button id="issue" class="primary" ${ev.certifiable ? "" : "disabled"}>Issue certificate from this evaluation</button>
+        <span class="muted">${ev.commitment ? `Commitment ${esc(ev.commitment.commitment_id)} on file.` : "Sign the access commitment first: <span class='mono'>aiqf operator commit</span> (it needs your signing key, which this page never holds)."}</span></div>` : ""}</div>` : ""}`;
+  if ($("issue")) $("issue").onclick = guard(async () => { await api(`/v1/operations/${encodeURIComponent(op)}/certificate`, {}); tab("cert"); });
 });
 const loadMap = guard(async () => {
   const m = mapping, byFw = {};

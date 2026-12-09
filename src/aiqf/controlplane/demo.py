@@ -16,6 +16,9 @@ are found and nothing else fails (PLANTED_NOT_MET):
     HIPAA breach was notified on day 75 (INC-HIPAA-60D). Both are content-dependent: the control plane, holding
     seals only, cannot see them - the regulator's client finds them from verified disclosures.
 
+Each operator signs the platform's access commitment and receives a certificate (see certification.py): Verified
+Compliant for the frameworks with no gap, Live-Audit Ready for the rest (CERTIFIED).
+
 All organisations are fictional.
 """
 
@@ -29,6 +32,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from aiqf.control.signing import Signer
+from aiqf.controlplane import certification
 from aiqf.controlplane.connector import OperatorConnector
 from aiqf.controlplane.node import EvidenceNode
 from aiqf.controlplane.service import ControlPlane, CPError
@@ -37,6 +41,14 @@ BANK, NW, RDH = "lsb-fraud-interdiction", "nw-agv-fleet", "rdh-sepsis-alerts"
 PLANTED = {BANK: {"PW-3": 2, "PW-4": 1}, NW: {"PW-CAPA-EFF": 1}, RDH: {"PW-3": 1, "INC-HIPAA-60D": 1}}
 PLANTED_NOT_MET = {BANK: {"EUAI-14", "EUAI-73", "NIST-MAN-2.4"}, NW: {"ISO9001-10.2"},
                    RDH: {"NIST-MAN-2.4", "HIPAA-BREACH"}}
+# Certification at seed time follows from the planted gaps: a framework is Verified Compliant only where every
+# requirement is met. Riverside's content is on its own node, so until a regulator files a compliance attestation
+# the control plane can certify it Live-Audit Ready only (CERTIFIED_AFTER_ATTESTATION: after the health regulator's).
+CERTIFIED = {BANK: {"compliant": {"sr_11_7", "dora"}, "audit_ready": {"eu_ai_act", "nist_ai_rmf"}},
+             NW: {"compliant": {"eu_ai_act", "iso_iec_42001", "iso_3691_4"}, "audit_ready": {"iso_9001"}},
+             RDH: {"compliant": set(), "audit_ready": {"hipaa_security", "hipaa_breach", "onc_hti1", "nist_ai_rmf"}}}
+CERTIFIED_AFTER_ATTESTATION = {"compliant": {"hipaa_security", "onc_hti1"},
+                               "audit_ready": {"hipaa_breach", "nist_ai_rmf"}}
 FRAMEWORKS = {BANK: ["eu_ai_act", "sr_11_7", "nist_ai_rmf", "dora"],
               NW: ["eu_ai_act", "iso_iec_42001", "iso_3691_4", "iso_9001"],
               RDH: ["hipaa_security", "hipaa_breach", "onc_hti1", "nist_ai_rmf"]}
@@ -67,6 +79,8 @@ class DirectTransport:
         p = self.cp.authenticate(headers["X-API-Key"])
         if path.startswith("/v1/registry/operations/") and p.can("registry.read"):
             return self._run(lambda: self.cp.operation(path.rsplit("/", 1)[1]))
+        if path.startswith("/v1/operations/") and path.endswith("/certification"):
+            return self._run(lambda: certification.evaluation(self.cp, p, path.split("/")[3]))
         return _Resp(404, {"detail": path})
 
     def post(self, path, json=None, headers=None):
@@ -81,6 +95,11 @@ class DirectTransport:
                                                           json["operator_key_id"]))
         if path.startswith("/v1/grants/") and path.endswith("/revoke"):
             return self._run(lambda: self.cp.revoke_grant(p, path.split("/")[3], json["reason"]))
+        if path.startswith("/v1/operations/") and path.endswith("/commitments"):
+            return self._run(lambda: certification.register_commitment(
+                self.cp, p, json["statement"], json["operator_signature"], json["operator_key_id"]))
+        if path.startswith("/v1/operations/") and path.endswith("/certificate"):
+            return self._run(lambda: certification.issue(self.cp, p, path.split("/")[3]))
         return _Resp(404, {"detail": path})
 
 
@@ -335,8 +354,14 @@ def seed(cp: ControlPlane, *, days: int = 90, decisions: int = 80, seed_value: i
                           "security_event": ["event_id", "category", "detected_at", "reviewed_at", "escalated"],
                           "access_review": ["*"]},
                    random_audit=True, **window)
+    # ------------------------------------------------------------ certification: commitment, then certificate
+    certificates = {}
+    for c, op in ((bank, BANK), (nw, NW), (rdh, RDH)):
+        c.commit_to_access(op, evidence_latency_hours=24)
+        certificates[op] = c.request_certificate(op)["certificate"]["statement"]["certificate_id"]
     out = {"credentials": creds, "grants": [g1["grant_id"], g2["grant_id"], g3["grant_id"]],
-           "operations": [BANK, NW, RDH], "planted": PLANTED, "node_endpoint": node_endpoint}
+           "operations": [BANK, NW, RDH], "planted": PLANTED, "node_endpoint": node_endpoint,
+           "certificates": certificates}
     if receipts_db and Path(receipts_db).exists():
         out["platform_sync"] = sync_platform_receipts(cp, creds, signers, receipts_db)
     out["signers"], out["node"] = signers, node

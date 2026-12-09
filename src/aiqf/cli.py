@@ -99,7 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     nd.add_argument("--port", type=int, default=8200)
     nd.add_argument("--host", default="127.0.0.1")
     rg = sub.add_parser("regulator", help="regulator client: verified live query, compliance and random audit")
-    rg.add_argument("action", choices=["query", "compliance", "audit", "trace"])
+    rg.add_argument("action", choices=["query", "compliance", "audit", "trace", "attest", "certificates",
+                                       "verify-certificate"])
     rg.add_argument("--cp", default="http://127.0.0.1:8100", help="control-plane base URL")
     rg.add_argument("--org", default="health-regulator")
     rg.add_argument("--grant", default="grant-rdh-hoa-2026")
@@ -113,6 +114,16 @@ def main(argv: list[str] | None = None) -> int:
     rg.add_argument("--framework", help="compliance: one framework only")
     rg.add_argument("--sample-size", type=int, default=10)
     rg.add_argument("--nonce", help="audit: nonce (default: random)")
+    rg.add_argument("--certificate-id", help="verify-certificate: certificate to verify")
+    oc = sub.add_parser("operator", help="operator: platform certification (commit, preview, certify)")
+    oc.add_argument("action", choices=["commit", "preview", "certify"])
+    oc.add_argument("--cp", default="http://127.0.0.1:8100", help="control-plane base URL")
+    oc.add_argument("--org", default="riverside-health")
+    oc.add_argument("--operation", default="rdh-sepsis-alerts")
+    oc.add_argument("--credentials", default=str(ROOT / "secrets" / "controlplane" / "demo_credentials.json"))
+    oc.add_argument("--key", help="operator signing key (default: demo participant_keys/<org>_ed25519.pem)")
+    oc.add_argument("--cp-key", default=str(ROOT / "secrets" / "controlplane" / "controlplane_ed25519.pem"))
+    oc.add_argument("--latency-hours", type=int, default=24, help="commit: evidence sealed within this many hours")
     a = ap.parse_args(argv)
     data, models, reports, ledger_path = Path(a.data), Path(a.models), Path(a.reports), Path(a.ledger)
 
@@ -350,6 +361,8 @@ def main(argv: list[str] | None = None) -> int:
         return _node(a)
     if a.cmd == "regulator":
         return _regulator(a)
+    if a.cmd == "operator":
+        return _operator(a)
     if a.cmd == "serve":
         import os
 
@@ -401,6 +414,8 @@ def _controlplane(a) -> int:
         if res.get("platform_sync"):
             print(f"bridged governed-API receipts: {res['platform_sync']}")
         print(f"credentials (plaintext, shown once) and operator keys: {path}  (mode 600)")
+        for op, cid in res["certificates"].items():
+            print(f"certificate {cid} issued for {op}: GET /v1/public/certificates/{cid}")
         print(f"next: aiqf cp serve --db {a.db}   then open http://127.0.0.1:{a.port}/console")
         print(f"      aiqf node serve --db {node_db} --port {a.node_port}   (operator premises)")
         print("      aiqf regulator audit   (health regulator: unannounced audit of the hosted operation)")
@@ -469,8 +484,45 @@ def _regulator(a) -> int:
         out = client.trace(a.grant, a.record_id)
     elif a.action == "compliance":
         out = client.compliance(a.grant, a.framework)
+    elif a.action == "attest":
+        out = client.attest_compliance(a.grant)
+        out["assessment"] = {"summary": out["assessment"]["summary"], "not_met": [
+            r["id"] for r in out["assessment"]["requirements"] if r["status"] != "met"]}
+    elif a.action == "certificates":
+        out = client.certificates()
+    elif a.action == "verify-certificate":
+        if not a.certificate_id:
+            print("verify-certificate needs --certificate-id", file=sys.stderr)
+            return 2
+        out = client.verify_certificate(a.certificate_id)
+        print(json.dumps(out, indent=2, default=str))
+        return 0 if out["valid"] and out["status"] == "active" else (1 if not out["valid"] else 3)
     else:
         out = client.audit(a.grant, a.nonce or secrets.token_hex(8), a.sample_size, a.record_type)
+    print(json.dumps(out, indent=2, default=str))
+    return 0
+
+
+def _operator(a) -> int:
+    from aiqf.control.signing import FileSigner, Signer
+    from aiqf.controlplane.connector import ConnectorError, HttpTransport, OperatorConnector
+
+    creds = json.loads(Path(a.credentials).read_text())["credentials"]
+    if a.org not in creds:
+        print(f"no credential for {a.org} in {a.credentials}", file=sys.stderr)
+        return 2
+    c = OperatorConnector(HttpTransport(a.cp), creds[a.org]["api_key"], a.org, FileSigner(_demo_key(a.key, a.org)),
+                          Signer.load(Path(a.cp_key)).public)
+    try:
+        if a.action == "commit":
+            out = c.commit_to_access(a.operation, evidence_latency_hours=a.latency_hours)
+        elif a.action == "preview":
+            out = c.certification_preview(a.operation)
+        else:
+            out = c.request_certificate(a.operation)
+    except ConnectorError as e:
+        print(str(e), file=sys.stderr)
+        return 1
     print(json.dumps(out, indent=2, default=str))
     return 0
 
